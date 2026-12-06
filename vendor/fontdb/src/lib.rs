@@ -159,6 +159,8 @@ impl core::fmt::Display for LoadError {
 #[derive(Clone, Debug)]
 pub struct Database {
     faces: SlotMap<InnerId, FaceInfo>,
+    // tre-term: khoảng độ đậm của trục `wght` từng face, biết sẵn từ fontconfig (xem `weight_axis`).
+    weight_axes: alloc::collections::BTreeMap<ID, Option<(u16, u16)>>,
     family_serif: String,
     family_sans_serif: String,
     family_cursive: String,
@@ -186,6 +188,7 @@ impl Database {
     pub fn new() -> Self {
         Database {
             faces: SlotMap::with_key(),
+            weight_axes: alloc::collections::BTreeMap::new(),
             family_serif: "Times New Roman".to_string(),
             family_sans_serif: "Arial".to_string(),
             family_cursive: "Comic Sans MS".to_string(),
@@ -473,8 +476,9 @@ impl Database {
             #[cfg(feature = "fs")]
             {
                 if let Some(faces) = fc_list::query() {
-                    for face in faces {
-                        self.push_face_info(face);
+                    for (face, axis) in faces {
+                        let id = self.push_face_info(face);
+                        self.weight_axes.insert(id, axis);
                     }
                     return;
                 }
@@ -620,6 +624,14 @@ impl Database {
     /// Or a specific face from a font.
     pub fn remove_face(&mut self, id: ID) {
         self.faces.remove(id.0);
+        self.weight_axes.remove(&id);
+    }
+
+    /// tre-term: khoảng độ đậm (thang OpenType) của trục `wght` của face `id`, nếu đã biết mà không
+    /// cần mở file font (face lấy từ fontconfig): `Some(None)` là không có trục đó, `Some(Some((a,
+    /// b)))` là font biến thiên từ độ đậm `a` tới `b`; `None` là chưa biết (phải đọc file).
+    pub fn weight_axis(&self, id: ID) -> Option<Option<(u16, u16)>> {
+        self.weight_axes.get(&id).copied()
     }
 
     /// Returns `true` if the `Database` contains no font faces.

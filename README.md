@@ -48,8 +48,10 @@ src/
   mouse.rs    Mã chuột gửi vào PTY (SGR / kiểu cũ), đổi toạ độ điểm ảnh ra ô.
   element.rs  Vẽ: dàn chữ theo lô, nền gộp vùng, ký tự khối, vùng chọn, con trỏ, IME.
   view.rs     Phím tắt, nhấp nháy con trỏ, cỡ chữ, menu chuột phải, sáng/tối, tiêu đề cửa sổ.
+  gpu_hint.rs Nhớ máy không dùng được Vulkan (GPUI phải chạy OpenGL) để lần mở sau khỏi dò Vulkan.
 packaging/    File .desktop, PKGBUILD cho Arch/CachyOS.
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
+vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
 tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử.
 ```
 
@@ -62,6 +64,13 @@ Patch thứ năm là `vendor/fontdb`: fontdb gốc lúc khởi động mở hế
 đọc gần 800 MB. Bản sửa (`src/fc_list.rs`) lấy danh sách đó từ cache của fontconfig qua `fc-list` (vài
 chục ms, kể cả khi cache lạnh chỉ khoảng 2 giây); không có `fc-list` thì quét như cũ. File font chỉ được
 mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó.
+
+Patch thứ sáu là `vendor/cosmic-text` (chỉ giữ `src/` và giấy phép): mỗi lần chọn font cho một kiểu chữ
+mới (`FontSystem::get_font_matches`), cosmic-text mở mọi face có độ đậm khác độ đậm cần, tức gần như mọi
+file font trong máy, chỉ để xem font đó có trục độ đậm (`wght`) chứa độ đậm cần không. Lần mở đầu sau khi
+bật máy, trên ổ cứng quay việc này đọc ~750 MB, mất ~33 giây trước khi cửa sổ hiện. fontdb vá ghi sẵn
+khoảng độ đậm của trục đó từ `fc-list` (dòng font biến thiên của fontconfig), `FontMatchKey::new` dùng nó
+(`Database::weight_axis`); face không lấy từ fontconfig thì vẫn đọc file như cũ.
 
 ## Dựng
 
@@ -79,4 +88,5 @@ tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói
 
 GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím và chuột chép theo terminal của Zed. Màu theme One Dark /
 One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`). `vendor/fontdb` giữ giấy phép MIT của
-fontdb (`vendor/fontdb/LICENSE`).
+fontdb (`vendor/fontdb/LICENSE`), `vendor/cosmic-text` giấy phép MIT hoặc Apache-2.0 của cosmic-text
+(`vendor/cosmic-text/LICENSE-MIT`, `LICENSE-APACHE`).

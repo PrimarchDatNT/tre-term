@@ -195,6 +195,10 @@ impl Spawned {
         env.insert("COLORTERM".into(), "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "tre-term".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        if crate::gpu_hint::skipped() {
+            // tre-term tự tắt việc dò Vulkan cho nó (gpu_hint); shell con thì không.
+            env.entry(crate::gpu_hint::DISABLE_VAR.into()).or_default();
+        }
         let shell = launch
             .command
             .clone()

@@ -4,6 +4,7 @@
 
 mod config;
 mod element;
+mod gpu_hint;
 mod keys;
 mod menu;
 mod mouse;
@@ -125,6 +126,10 @@ impl log::Log for StderrLog {
     }
 
     fn log(&self, record: &log::Record) {
+        // Dòng GPUI báo GPU đã chọn (mức info) dùng cho gpu_hint; thấy rồi thì thôi nghe mức info.
+        if gpu_hint::observe(record) {
+            log::set_max_level(self.0);
+        }
         if self.enabled(record.metadata()) {
             eprintln!("tre-term [{}] {}: {}", record.level(), record.target(), record.args());
         }
@@ -139,11 +144,13 @@ fn init_log() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(log::LevelFilter::Error);
     if log::set_boxed_logger(Box::new(StderrLog(level))).is_ok() {
-        log::set_max_level(level);
+        // Nghe cả mức info tới khi GPUI báo GPU đã chọn (gpu_hint), chỉ in theo `level`.
+        log::set_max_level(level.max(log::LevelFilter::Info));
     }
 }
 
 fn main() -> ExitCode {
+    gpu_hint::apply();
     init_log();
     let launch = match parse_args(std::env::args().skip(1)) {
         Ok(Some(launch)) => launch,

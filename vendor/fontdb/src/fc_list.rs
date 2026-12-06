@@ -5,6 +5,9 @@
 // (mỗi file một lần nhảy đầu đọc, cộng readahead của kernel kéo cả file về). fontconfig đã giữ sẵn
 // những thông tin này trong cache (pacman cập nhật mỗi lần cài font): `fc-list` lúc nguội ~2 giây,
 // lúc ấm ~40 ms. File font chỉ được mở khi thật sự dùng tới (fontdb mmap lúc đó).
+//
+// Kèm theo mỗi face: khoảng độ đậm của trục `wght` nếu là font biến thiên (fontconfig cũng có sẵn),
+// để cosmic-text chọn font mà không phải mở từng file chỉ để xem trục đó (vendor/cosmic-text).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,8 +19,11 @@ use crate::{FaceInfo, Language, Source, Stretch, Style, Weight, ID};
 /// Mỗi face một dòng, các trường cách nhau bằng tab.
 pub(crate) const FORMAT: &str = "%{file}\t%{index}\t%{family}\t%{familylang}\t%{postscriptname}\t%{slant}\t%{weight}\t%{width}\t%{spacing}\t%{variable}\n";
 
+/// Một face đọc từ fontconfig, kèm khoảng độ đậm (thang OpenType) của trục `wght` nếu có.
+pub(crate) type FcFace = (FaceInfo, Option<(u16, u16)>);
+
 /// Chạy `fc-list`; không có fontconfig hay lỗi thì `None` (fontdb quét file như cũ).
-pub(crate) fn query() -> Option<Vec<FaceInfo>> {
+pub(crate) fn query() -> Option<Vec<FcFace>> {
     let output = std::process::Command::new("fc-list")
         .arg("--format")
         .arg(FORMAT)
@@ -39,9 +45,9 @@ pub(crate) fn query() -> Option<Vec<FaceInfo>> {
 /// Đọc kết quả của `fc-list --format FORMAT`. Như fontdb: chỉ file TrueType/OpenType, mỗi face
 /// (cặp file + chỉ số trong file) một mục. Font biến thiên: fontconfig in thêm một dòng "khoảng"
 /// (`variable` = True) và mỗi instance có tên một dòng (chỉ số ≥ 65536); chỉ giữ face gốc, lấy dòng
-/// instance mặc định nếu có (có tên PostScript và độ đậm cụ thể).
-pub(crate) fn parse(text: &str) -> Vec<FaceInfo> {
-    let mut faces: Vec<FaceInfo> = Vec::new();
+/// instance mặc định nếu có (có tên PostScript và độ đậm cụ thể), và khoảng độ đậm ở dòng "khoảng".
+pub(crate) fn parse(text: &str) -> Vec<FcFace> {
+    let mut faces: Vec<FcFace> = Vec::new();
     // (file, chỉ số) -> (vị trí trong `faces`, dòng đó là dòng "khoảng" của font biến thiên)
     let mut seen: HashMap<(String, u32), (usize, bool)> = HashMap::new();
     for line in text.lines() {
@@ -74,16 +80,18 @@ pub(crate) fn parse(text: &str) -> Vec<FaceInfo> {
             // (Hack/Meslo Nerd Font bản không "Mono", font icon) bên này là đơn cách, bên fontdb thì không.
             monospaced: matches!(f[8].trim(), "100" | "110"),
         };
+        let axis = if variable { weight_range(f[6]) } else { None };
         let key = (f[0].to_string(), index);
         match seen.get(&key).copied() {
             Some((at, true)) if !variable => {
-                faces[at] = info;
+                faces[at].0 = info;
                 seen.insert(key, (at, false));
             }
+            Some((at, false)) if variable => faces[at].1 = axis,
             Some(_) => {}
             None => {
                 seen.insert(key, (faces.len(), variable));
-                faces.push(info);
+                faces.push((info, axis));
             }
         }
     }
@@ -152,8 +160,30 @@ fn number(s: &str, prefer: f64) -> Option<f64> {
     }
 }
 
+/// Khoảng độ đậm `[a b]` của dòng font biến thiên, đổi ra thang OpenType; `None` nếu font không có
+/// trục `wght` (độ đậm là một số).
+fn weight_range(s: &str) -> Option<(u16, u16)> {
+    let s = s.trim();
+    if !s.starts_with('[') {
+        return None;
+    }
+    let nums: Vec<f64> = s.trim_matches(|c| c == '[' || c == ']').split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    match nums.as_slice() {
+        [a, b] => Some((fc_weight(*a), fc_weight(*b))),
+        _ => None,
+    }
+}
+
 /// Độ đậm của fontconfig (0–215) đổi ra thang OpenType (100–1000), theo bảng FcWeightToOpenType.
 fn weight(s: &str) -> Weight {
+    match number(s, 80.0) {
+        Some(fc) => Weight(fc_weight(fc)),
+        None => Weight::NORMAL,
+    }
+}
+
+/// Một độ đậm của fontconfig đổi ra thang OpenType.
+fn fc_weight(fc: f64) -> u16 {
     const MAP: [(f64, f64); 12] = [
         (0.0, 100.0),
         (40.0, 200.0),
@@ -168,20 +198,17 @@ fn weight(s: &str) -> Weight {
         (210.0, 900.0),
         (215.0, 1000.0),
     ];
-    let fc = match number(s, 80.0) {
-        Some(fc) => fc.clamp(0.0, 215.0),
-        None => return Weight::NORMAL,
-    };
+    let fc = fc.clamp(0.0, 215.0);
     if fc <= 0.0 {
-        return Weight::THIN;
+        return Weight::THIN.0;
     }
     for pair in MAP.windows(2) {
         let ((fc0, ot0), (fc1, ot1)) = (pair[0], pair[1]);
         if fc <= fc1 && fc1 > fc0 {
-            return Weight((ot0 + (fc - fc0) * (ot1 - ot0) / (fc1 - fc0)).round() as u16);
+            return (ot0 + (fc - fc0) * (ot1 - ot0) / (fc1 - fc0)).round() as u16;
         }
     }
-    Weight(1000)
+    1000
 }
 
 /// Độ nghiêng của fontconfig (0 thẳng, 100 italic, 110 oblique) đổi ra kiểu chữ.
@@ -237,9 +264,13 @@ mod tests {
 /usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf\t0\tAdwaita Sans\ten\t\t100\t[0 210]\t100\t\tTrue
 ";
 
+    fn infos(text: &str) -> Vec<FaceInfo> {
+        parse(text).into_iter().map(|(f, _)| f).collect()
+    }
+
     #[test]
     fn parses_faces_like_fontdb() {
-        let faces = parse(SAMPLE);
+        let faces = infos(SAMPLE);
         let names: Vec<&str> = faces.iter().map(|f| f.families[0].0.as_str()).collect();
         assert_eq!(
             names,
@@ -256,7 +287,7 @@ mod tests {
 
     #[test]
     fn variable_font_keeps_the_default_instance_line() {
-        let faces = parse(SAMPLE);
+        let faces = infos(SAMPLE);
         let google = &faces[2];
         assert_eq!(google.post_script_name, "GoogleSans-Regular");
         assert_eq!(google.weight, Weight::NORMAL);
@@ -267,8 +298,15 @@ mod tests {
     }
 
     #[test]
+    fn weight_axis_comes_from_the_range_line() {
+        let axes: Vec<Option<(u16, u16)>> = parse(SAMPLE).into_iter().map(|(_, a)| a).collect();
+        assert_eq!(axes, [None, None, Some((400, 700)), None, Some((100, 900))]);
+        assert_eq!(weight_range("80"), None, "font biến thiên mà không có trục wght");
+    }
+
+    #[test]
     fn families_keep_english_first_and_unescape_commas() {
-        let cjk = &parse(SAMPLE)[3];
+        let cjk = &infos(SAMPLE)[3];
         assert_eq!(cjk.index, 5);
         assert_eq!(cjk.families.len(), 3);
         assert_eq!(cjk.families[2], ("源ノ角ゴシック Code JP".to_string(), Language::Unknown));
@@ -294,7 +332,23 @@ mod tests {
         let t = std::time::Instant::now();
         db.load_fontconfig();
         let scan_time = t.elapsed();
-        let fast: HashMap<_, &FaceInfo> = fast.iter().map(|f| (key(f), f)).collect();
+        // Trục wght lấy từ fontconfig phải khớp trục đọc từ file (ttf-parser).
+        let mut axis_diff = 0;
+        for (f, axis) in &fast {
+            let Source::File(path) = &f.source else { continue };
+            let Ok(data) = std::fs::read(path) else { continue };
+            let Ok(face) = ttf_parser::Face::parse(&data, f.index) else { continue };
+            let real = face
+                .variation_axes()
+                .into_iter()
+                .find(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght"))
+                .map(|a| (a.min_value.round() as u16, a.max_value.round() as u16));
+            if real != *axis {
+                axis_diff += 1;
+                std::eprintln!("trục wght khác: {:?} #{} file {:?} / fc {:?}", path, f.index, real, axis);
+            }
+        }
+        let fast: HashMap<_, &FaceInfo> = fast.iter().map(|(f, _)| (key(f), f)).collect();
         let scan: HashMap<_, &FaceInfo> = db.faces().map(|f| (key(f), f)).collect();
         let only_fast = fast.keys().filter(|k| !scan.contains_key(*k)).count();
         let only_scan: Vec<_> = scan.keys().filter(|k| !fast.contains_key(*k)).collect();
@@ -322,7 +376,7 @@ mod tests {
             "fc-list {} face ({:?}), quét {} face ({:?}); chỉ fc-list có {}, chỉ quét có {}: {:?}",
             fast.len(), fast_time, scan.len(), scan_time, only_fast, only_scan.len(), only_scan
         );
-        std::eprintln!("khác họ {family}, khác độ đậm {weight}, khác kiểu {style}, khác đơn cách {mono}");
+        std::eprintln!("khác họ {family}, khác độ đậm {weight}, khác kiểu {style}, khác đơn cách {mono}, khác trục wght {axis_diff}");
     }
 
     #[test]
