@@ -1,7 +1,7 @@
 [package]
 name = "tre-term"
 description = "Terminal của TRE: lõi alacritty_terminal và bộ giao diện GPUI của Zed 1.31"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # Có mã chép theo terminal của Zed (GPL-3.0).
 license = "GPL-3.0-or-later"
@@ -27,6 +27,9 @@ async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 # Không panic khi lệnh EGL lỗi mà báo EGL_SUCCESS (đường OpenGL, như trên HD 3000).
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+# fontdb 0.23 (cosmic-text dùng) sửa một chỗ: danh sách font lấy từ cache của fontconfig thay vì mở
+# hơn nghìn file font mỗi lần khởi động (vendor/fontdb/src/fc_list.rs). Giấy phép MIT.
+fontdb = { path = "vendor/fontdb" }
 
 [profile.release]
 debug = "line-tables-only"

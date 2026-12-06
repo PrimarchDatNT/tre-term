@@ -3,7 +3,7 @@
 # Hay dựng trên máy khác trong mạng rồi cài lên máy thử: tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]
 
 pkgname=tre-term
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Terminal của TRE: lõi alacritty_terminal và giao diện GPUI của Zed, chữ vẽ như terminal trong Zed"
 arch=('x86_64' 'aarch64')
@@ -30,6 +30,8 @@ check() {
   _root
   export CARGO_TARGET_DIR="$srcdir/target"
   cargo test --release --locked
+  # fontdb sửa trong vendor/: test phần đọc kết quả fc-list.
+  cargo test --release --locked -p fontdb@0.23.0 --lib
 }
 
 package() {

@@ -49,12 +49,19 @@ src/
   element.rs  Vẽ: dàn chữ theo lô, nền gộp vùng, ký tự khối, vùng chọn, con trỏ, IME.
   view.rs     Phím tắt, nhấp nháy con trỏ, cỡ chữ, menu chuột phải, sáng/tối, tiêu đề cửa sổ.
 packaging/    File .desktop, PKGBUILD cho Arch/CachyOS.
+vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử.
 ```
 
 GPUI, gpui_platform và alacritty_terminal ghim đúng commit Zed 1.31 dùng; `[patch.crates-io]` trong
 `Cargo.toml` là các bản vá Zed áp cho async-process, async-task, calloop, khronos-egl. Đổi bản Zed thì
 đổi cả hai `rev` và các patch theo `Cargo.toml` của Zed ở bản đó.
+
+Patch thứ năm là `vendor/fontdb`: fontdb gốc lúc khởi động mở hết mọi file font trong máy để đọc tên,
+độ đậm, kiểu chữ. Trên ổ cứng cơ với hơn nghìn font, lần mở đầu tiên sau khi bật máy mất cả nửa phút và
+đọc gần 800 MB. Bản sửa (`src/fc_list.rs`) lấy danh sách đó từ cache của fontconfig qua `fc-list` (vài
+chục ms, kể cả khi cache lạnh chỉ khoảng 2 giây); không có `fc-list` thì quét như cũ. File font chỉ được
+mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó.
 
 ## Dựng
 
@@ -71,4 +78,5 @@ tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói
 ## Giấy phép
 
 GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím và chuột chép theo terminal của Zed. Màu theme One Dark /
-One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`).
+One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`). `vendor/fontdb` giữ giấy phép MIT của
+fontdb (`vendor/fontdb/LICENSE`).
