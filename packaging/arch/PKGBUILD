@@ -1,0 +1,42 @@
+# Gói Arch/CachyOS dựng từ chính thư mục mã nguồn này.
+#   cd packaging/arch && makepkg -si
+# Hay dựng trên máy khác trong mạng rồi cài lên máy thử: tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]
+
+pkgname=tre-term
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Terminal của TRE: lõi alacritty_terminal và giao diện GPUI của Zed, chữ vẽ như terminal trong Zed"
+arch=('x86_64' 'aarch64')
+url="https://github.com/PrimarchDatNT/tre-term"
+# Mã chép theo terminal của Zed (GPL-3.0); màu theme One dựng sẵn theo giấy phép MIT.
+license=('GPL-3.0-or-later' 'MIT')
+# Wayland, EGL/OpenGL, fontconfig được nạp lúc chạy; libxcb và libxkbcommon(-x11) thì liên kết thẳng.
+depends=('libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'mesa' 'fontconfig'
+         'ttf-roboto-mono-nerd')
+makedepends=('rust' 'pkgconf')
+optdepends=('vulkan-icd-loader: vẽ bằng Vulkan (không có thì GPUI dùng OpenGL)'
+            'zed: font, cỡ chữ và màu terminal lấy từ thiết lập của Zed')
+options=('!lto')
+
+_root() { cd "$startdir/../.."; }
+
+build() {
+  _root
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+}
+
+check() {
+  _root
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --locked
+}
+
+package() {
+  _root
+  install -Dm755 "$srcdir/target/release/tre-term" "$pkgdir/usr/bin/tre-term"
+  install -Dm644 packaging/tre-term.desktop "$pkgdir/usr/share/applications/tre-term.desktop"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 themes/LICENSE-themes "$pkgdir/usr/share/licenses/$pkgname/LICENSE-themes"
+}

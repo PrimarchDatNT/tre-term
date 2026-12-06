@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Terminal
+Comment=TRE terminal: Zed's text rendering, your Zed terminal font and colors
+Exec=tre-term
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;cmd;terminal;
+StartupWMClass=tre-term
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=tre-term

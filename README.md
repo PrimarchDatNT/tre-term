@@ -1,0 +1,74 @@
+# tre-term
+
+Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó): lõi
+alacritty_terminal và bộ giao diện GPUI đúng bản Zed 1.31 dùng, phần vẽ chép theo terminal của Zed
+(gom các ô cùng kiểu chữ rồi dàn chữ với bề rộng ô cố định, ký tự khối vẽ bằng hình chữ nhật cho
+liền, vùng chọn bo góc, con trỏ như editor của Zed, chừa một ô bên trái), nên chữ ra giống terminal
+trong Zed. Chạy được ở mọi phiên Wayland hay X11, không chỉ TRE.
+
+Font, cỡ chữ, độ đậm, giãn dòng và màu đọc từ `~/.config/zed/settings.json`: phần `terminal`, và
+`theme` theo sáng/tối của hệ thống như Zed (theme tìm trong `~/.config/zed/themes`, extension của Zed,
+rồi One Dark / One Light / Frog Green dựng sẵn). Không có Zed thì RobotoMono Nerd Font Medium
+15.33 px, màu Frog Green.
+
+## Dùng
+
+- Chép / dán: `Ctrl+Shift+C` / `Ctrl+Shift+V` (hay `Ctrl+Insert` / `Shift+Insert`). Kéo chuột để chọn
+  (bấm đúp: một từ, bấm ba: cả dòng), chữ chọn vào clipboard chính, bấm nút giữa để dán. Ảnh trong
+  clipboard: `Ctrl+Shift+V` chuyển `Ctrl+V` cho app (như Zed).
+- `Ctrl+Shift+A` chọn hết, `Ctrl+Shift+L` xoá phần đã cuộn qua, `Shift+PgUp` / `PgDn` / `Home` /
+  `End` / `↑` / `↓` cuộn, `Ctrl+Shift+N` cửa sổ mới (cùng tiến trình, mở ở thư mục shell đang đứng),
+  `Ctrl+Shift+W` đóng.
+- Cỡ chữ: `Ctrl`+lăn chuột (mỗi nấc 1 px; vuốt bàn di cũng được), `Ctrl+=` / `Ctrl+-`, `Ctrl+0` về cỡ
+  trong thiết lập. Mỗi cửa sổ một cỡ, không lưu lại.
+- Chuột phải: menu Copy / Paste / Select All, Open Link / Copy Link (khi bấm lên link), Clear, Zoom
+  (`−` / `+`, bấm số phần trăm để về cỡ gốc; bấm không đóng menu), Open Folder (mở thư mục shell đang
+  đứng bằng trình quản lý file), New Window, Close Window. Chưa chọn gì thì chuột phải chọn luôn từ
+  dưới con trỏ để Copy chép được nó (như Zed). Menu dùng được bằng phím: `↑` / `↓`, `Enter`, `←` / `→`
+  ở dòng Zoom, `Esc` đóng. App nhận chuột (htop, vim `mouse=a`…) thì chuột phải vào app, `Shift`+chuột
+  phải mới ra menu.
+- Bấm vào link OSC 8 (như `ls --hyperlink`) hay `Ctrl`+bấm vào chữ trông như URL để mở.
+- `tre-term -e lệnh tham-số…` chạy lệnh thay cho shell, `-d thư-mục` chọn thư mục bắt đầu (mặc định
+  thư mục hiện tại, hay thư mục nhà nếu đang ở `/`). `RUST_LOG=info tre-term` in log của GPUI (GPU
+  nào được chọn…).
+- Chưa có: tab, tìm kiếm, chế độ vi, chỉnh tương phản tự động (`minimum_contrast`).
+
+Trên lapHP (HD 3000, không có Vulkan) GPUI vẽ bằng OpenGL qua GPU. Để yên không tốn CPU; bộ nhớ
+khoảng 190 MB, phần lớn là thư viện Mesa dùng chung (alacritty cùng máy khoảng 160 MB).
+
+## Cấu trúc
+
+```
+src/
+  main.rs     Tham số dòng lệnh, mở cửa sổ (app_id tre-term), log theo RUST_LOG.
+  config.rs   Đọc thiết lập và theme của Zed, bảng màu terminal; theme dựng sẵn ở themes/builtin.json.
+  term.rs     PTY, lưới chữ, chọn, cuộn, chuột, link, thư mục shell đang đứng (alacritty_terminal).
+  menu.rs     Menu chuột phải: các mục, mục nào bấm được, chọn bằng phím (phần vẽ ở view.rs).
+  keys.rs     Mã phím gửi vào PTY (chép nguyên từ Zed).
+  mouse.rs    Mã chuột gửi vào PTY (SGR / kiểu cũ), đổi toạ độ điểm ảnh ra ô.
+  element.rs  Vẽ: dàn chữ theo lô, nền gộp vùng, ký tự khối, vùng chọn, con trỏ, IME.
+  view.rs     Phím tắt, nhấp nháy con trỏ, cỡ chữ, menu chuột phải, sáng/tối, tiêu đề cửa sổ.
+packaging/    File .desktop, PKGBUILD cho Arch/CachyOS.
+tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử.
+```
+
+GPUI, gpui_platform và alacritty_terminal ghim đúng commit Zed 1.31 dùng; `[patch.crates-io]` trong
+`Cargo.toml` là các bản vá Zed áp cho async-process, async-task, calloop, khronos-egl. Đổi bản Zed thì
+đổi cả hai `rev` và các patch theo `Cargo.toml` của Zed ở bản đó.
+
+## Dựng
+
+Cần Linux (GPUI không dựng cho macOS ở cấu hình này), rust, pkgconf, libxcb, libxkbcommon(-x11),
+wayland, fontconfig, freetype2.
+
+```sh
+cargo build --release          # lần đầu khoảng 3 phút
+cargo test
+cd packaging/arch && makepkg -si
+tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói về dist/, cài lên MÁY_CÀI
+```
+
+## Giấy phép
+
+GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím và chuột chép theo terminal của Zed. Màu theme One Dark /
+One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`).

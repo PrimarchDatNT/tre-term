@@ -1,0 +1,35 @@
+[package]
+name = "tre-term"
+description = "Terminal của TRE: lõi alacritty_terminal và bộ giao diện GPUI của Zed 1.31"
+version = "0.2.0"
+edition = "2024"
+# Có mã chép theo terminal của Zed (GPL-3.0).
+license = "GPL-3.0-or-later"
+repository = "https://github.com/PrimarchDatNT/tre-term"
+
+[workspace]
+
+[dependencies]
+# Cùng commit với Zed 1.31.0 (bản Zed đang cài trên lapHP) để chữ vẽ ra đúng như terminal của Zed.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false, features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false, features = ["wayland", "x11"] }
+# Lõi terminal của Zed: bản fork của Zed, cùng commit Zed 1.31 dùng.
+alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
+futures = "0.3"
+log = { version = "0.4", features = ["std"] }
+# Đọc settings.json của Zed (JSON có chú thích và dấu phẩy cuối), cùng thư viện Zed dùng.
+serde_json_lenient = "0.2"
+
+# Các bản vá Zed dùng cho chính GPUI (phải đặt ở workspace gốc mới có tác dụng).
+[patch.crates-io]
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+# Không panic khi lệnh EGL lỗi mà báo EGL_SUCCESS (đường OpenGL, như trên HD 3000).
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
