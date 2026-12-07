@@ -431,7 +431,9 @@ impl<'a> FontFallbackIter<'a> {
             while self.script_i.1 < script_families.len() {
                 let script_family = script_families[self.script_i.1];
                 self.script_i.1 += 1;
-                for m_key in font_match_keys_iter(false) {
+                // tre-term: face gần độ đậm nhất của họ font, không chỉ face đúng độ đậm (xem vòng
+                // `common_families` dưới).
+                for m_key in self.font_match_keys.iter() {
                     if self.face_contains_family(m_key.id, script_family) {
                         if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
                             return Some(font);
@@ -454,7 +456,10 @@ impl<'a> FontFallbackIter<'a> {
         while self.common_i < common_families.len() {
             let common_family = common_families[self.common_i];
             self.common_i += 1;
-            for m_key in font_match_keys_iter(false) {
+            // tre-term: lấy face gần độ đậm cần nhất của họ font (khoá đã xếp theo độ lệch độ đậm),
+            // không chỉ face đúng độ đậm. Font dự phòng hiếm khi có đúng bản Medium (500): bị bỏ qua
+            // thì ký tự rơi xuống vòng cuối, nơi font emoji xếp đầu, nên ✔ thành emoji xám.
+            for m_key in self.font_match_keys.iter() {
                 if self.face_contains_family(m_key.id, common_family) {
                     if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
                         return Some(font);

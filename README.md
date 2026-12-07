@@ -79,6 +79,12 @@ bật máy, trên ổ cứng quay việc này đọc ~750 MB, mất ~33 giây tr
 khoảng độ đậm của trục đó từ `fc-list` (dòng font biến thiên của fontconfig), `FontMatchKey::new` dùng nó
 (`Database::weight_axis`); face không lấy từ fontconfig thì vẫn đọc file như cũ.
 
+Cũng trong `vendor/cosmic-text`, chỗ chọn font dự phòng (`src/font/fallback/`): cosmic-text gốc chỉ nhận
+font dự phòng có đúng độ đậm đang dùng, mà DejaVu Sans Mono, Noto Sans Symbols… không có bản Medium (500),
+nên ký tự font chính thiếu (✔ của prompt tide…) rơi xuống vòng cuối, nơi font emoji xếp đầu, và thành emoji
+xám không theo màu chữ. Bản vá lấy bản gần độ đậm nhất của font dự phòng, và xếp font đơn cách lên đầu danh
+sách (ký tự vừa một ô, như fontconfig chọn cho Konsole), rồi emoji màu, ký hiệu, font thường.
+
 ## Dựng
 
 Cần Linux (GPUI không dựng cho macOS ở cấu hình này), rust, pkgconf, libxcb, libxkbcommon(-x11),

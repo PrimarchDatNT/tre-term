@@ -30,20 +30,23 @@ impl Fallback for PlatformFallback {
 const fn common_fallback() -> &'static [&'static str] {
     //TODO: abstract style (sans/serif/monospaced)
     &[
+        // tre-term: font đơn cách trước, để ký tự dự phòng (✔, ký hiệu…) vừa một ô terminal như
+        // fontconfig chọn cho Konsole; rồi emoji màu, trước các font thường có emoji đen trắng
+        // (DejaVu Sans có 😀).
+        /* Mono fallbacks */
+        "Noto Sans Mono",
+        "DejaVu Sans Mono",
+        "FreeMono",
+        /* Emoji fallbacks*/
+        "Noto Color Emoji",
+        /* Symbols fallbacks */
+        "Noto Sans Symbols",
+        "Noto Sans Symbols2",
         /* Sans-serif fallbacks */
         "Noto Sans",
         /* More sans-serif fallbacks */
         "DejaVu Sans",
         "FreeSans",
-        /* Mono fallbacks */
-        "Noto Sans Mono",
-        "DejaVu Sans Mono",
-        "FreeMono",
-        /* Symbols fallbacks */
-        "Noto Sans Symbols",
-        "Noto Sans Symbols2",
-        /* Emoji fallbacks*/
-        "Noto Color Emoji",
         //TODO: Add CJK script here for doublewides?
     ]
 }
