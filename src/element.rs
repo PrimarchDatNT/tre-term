@@ -700,15 +700,23 @@ impl Element for TerminalElement {
                 };
 
                 let text_system = cx.text_system();
-                let line_height = f32::from(font_size) * config.line_height;
                 let font_id = text_system.resolve_font(&text_style.font());
+                let line_height = match config.font_line_spacing {
+                    // Như Konsole: cao bằng chính font (trên + dưới đường chân chữ), làm tròn.
+                    Some(spacing) => {
+                        let ascent = f32::from(text_system.ascent(font_id, font_size));
+                        let descent = f32::from(text_system.descent(font_id, font_size)).abs();
+                        (ascent + descent).round() + spacing
+                    }
+                    None => f32::from(font_size) * config.line_height,
+                };
                 let cell_width = text_system
                     .advance(font_id, font_size, 'm')
                     .map(|s| s.width)
                     .unwrap_or(font_size * 0.6);
 
-                // Chừa một ô bên trái như Zed.
-                let gutter = cell_width;
+                // Chừa một ô bên trái như Zed, hay lề của profile Konsole.
+                let gutter = config.margin.map_or(cell_width, px);
                 let mut area = bounds.size;
                 area.width -= gutter;
                 if area.width < cell_width * 2.0 {
@@ -1026,10 +1034,20 @@ pub fn convert_color(color: &Color, palette: &Palette) -> Hsla {
 
 /// Kiểu chữ của một ô (đậm, nghiêng, mờ, gạch chân, gạch ngang), như Zed.
 fn cell_style(cell: &Cell, fg: Color, palette: &Palette, text_style: &TextStyle) -> TextRun {
-    let mut fg = convert_color(&fg, palette);
-    if cell.flags.intersects(Flags::DIM) {
-        fg.a *= 0.7;
-    }
+    let faint = cell.flags.intersects(Flags::DIM);
+    let fg = match (faint && palette.faint, fg) {
+        // Như Konsole: chữ mờ dùng màu mờ của bảng màu (ColorNFaint, ForegroundFaint).
+        (true, Color::Named(n)) if (n as usize) < 8 => palette.dim[n as usize],
+        (true, Color::Indexed(i)) if i < 8 => palette.dim[i as usize],
+        (true, Color::Named(NamedColor::Foreground)) => palette.dim_foreground,
+        _ => {
+            let mut c = convert_color(&fg, palette);
+            if faint {
+                c.a *= 0.7;
+            }
+            c
+        }
+    };
     let underline = (cell.flags.intersects(Flags::ALL_UNDERLINES) || cell.hyperlink().is_some())
         .then(|| UnderlineStyle {
             color: Some(fg),

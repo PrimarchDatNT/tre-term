@@ -20,6 +20,8 @@ pub struct Palette {
     pub dim: [Hsla; 8],
     pub cursor: Hsla,
     pub selection: Hsla,
+    /// Chữ mờ (SGR 2) dùng màu mờ `dim` như Konsole; không thì đục 70% như Zed.
+    pub faint: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +47,11 @@ pub struct Config {
     pub font_weight: f32,
     /// Bội số chiều cao dòng so với cỡ chữ ("standard" = 1.3 như Zed).
     pub line_height: f32,
+    /// Chiều cao dòng theo chính font (trên + dưới đường chân chữ, làm tròn) cộng thêm chừng này điểm
+    /// ảnh, như Konsole (`LineSpacing`); `None` thì theo `line_height`.
+    pub font_line_spacing: Option<f32>,
+    /// Lề trái (điểm ảnh); `None` thì chừa một ô như Zed.
+    pub margin: Option<f32>,
     pub blinking: Blink,
     pub cursor_shape: CursorShape,
     pub alternate_scroll: bool,
@@ -70,7 +77,32 @@ impl Config {
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|text| serde_json_lenient::from_str::<Value>(&text).ok())
             .unwrap_or(Value::Null);
-        Self::from_settings(&settings)
+        let mut config = Self::from_settings(&settings);
+        if let Some(look) = crate::konsole::Look::load() {
+            config.apply_konsole(look);
+        }
+        config
+    }
+
+    /// Font và màu của profile Konsole mặc định thay cho phần lấy từ Zed. Konsole chỉ có một bảng màu
+    /// nên sáng hay tối theo nền của bảng đó, không theo hệ thống.
+    fn apply_konsole(&mut self, look: crate::konsole::Look) {
+        if let Some(family) = look.font_family {
+            self.font_family = family.into();
+        }
+        if let Some(size) = look.font_size {
+            self.font_size = size;
+        }
+        if let Some(weight) = look.font_weight {
+            self.font_weight = weight;
+        }
+        self.font_line_spacing = Some(look.line_spacing);
+        self.margin = Some(look.margin);
+        if let Some(palette) = look.palette {
+            self.dark_mode = Some(palette.background.l < 0.5);
+            self.light = palette.clone();
+            self.dark = palette;
+        }
     }
 
     fn from_settings(s: &Value) -> Config {
@@ -161,6 +193,8 @@ impl Config {
             font_size: num(&t["font_size"]).or(num(&s["buffer_font_size"])).unwrap_or(15.33),
             font_weight: num(&t["font_weight"]).or(num(&s["buffer_font_weight"])).unwrap_or(500.),
             line_height,
+            font_line_spacing: None,
+            margin: None,
             blinking,
             cursor_shape,
             alternate_scroll: t["alternate_scroll"].as_str() != Some("off"),
@@ -298,6 +332,7 @@ fn palette(themes: &[Value], name: &str, dark: bool) -> Palette {
         dim,
         cursor: player("cursor"),
         selection: player("selection"),
+        faint: false,
     }
 }
 

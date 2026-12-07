@@ -11,6 +11,12 @@ Font, cỡ chữ, độ đậm, giãn dòng và màu đọc từ `~/.config/zed/
 rồi One Dark / One Light / Frog Green dựng sẵn). Không có Zed thì RobotoMono Nerd Font Medium
 15.33 px, màu Frog Green.
 
+Có Konsole với profile mặc định (`DefaultProfile` trong `~/.config/konsolerc`) thì font, cỡ chữ (điểm ×
+96/72), độ đậm, bảng màu (`ColorScheme`: 16 màu, màu mờ cho chữ mờ, màu chữ, màu nền), chiều cao dòng
+(theo chính font, cộng `LineSpacing`) và lề trái (`TerminalMargin`) lấy từ profile đó, thay cho Zed, để
+terminal trông như Konsole. Bảng màu Konsole chỉ có một nên không đổi theo sáng/tối của hệ thống; con
+trỏ màu chữ, vùng chọn màu chữ đục 24%. Các thiết lập khác (cuộn, shell, nhấp nháy…) vẫn theo Zed.
+
 ## Dùng
 
 - Chép / dán: `Ctrl+Shift+C` / `Ctrl+Shift+V` (hay `Ctrl+Insert` / `Shift+Insert`). Kéo chuột để chọn
@@ -42,6 +48,7 @@ khoảng 190 MB, phần lớn là thư viện Mesa dùng chung (alacritty cùng 
 src/
   main.rs     Tham số dòng lệnh, mở cửa sổ (app_id tre-term), log theo RUST_LOG.
   config.rs   Đọc thiết lập và theme của Zed, bảng màu terminal; theme dựng sẵn ở themes/builtin.json.
+  konsole.rs  Đọc profile mặc định của Konsole: font, bảng màu, chiều cao dòng, lề.
   term.rs     PTY, lưới chữ, chọn, cuộn, chuột, link, thư mục shell đang đứng (alacritty_terminal).
   menu.rs     Menu chuột phải: các mục, mục nào bấm được, chọn bằng phím (phần vẽ ở view.rs).
   keys.rs     Mã phím gửi vào PTY (chép nguyên từ Zed).

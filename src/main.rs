@@ -6,6 +6,7 @@ mod config;
 mod element;
 mod gpu_hint;
 mod keys;
+mod konsole;
 mod menu;
 mod mouse;
 mod term;
