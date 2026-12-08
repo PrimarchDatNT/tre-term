@@ -1,16 +1,29 @@
 //! Mô hình terminal: PTY + lưới chữ của alacritty_terminal. Theo crates/terminal của Zed 1.31
 //! (GPL-3.0): cùng cách gom sự kiện, chụp lại màn hình mỗi khung hình, chọn chữ, cuộn và báo chuột.
 
-use std::{borrow::Cow, collections::VecDeque, io, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    fs::File,
+    io,
+    os::fd::AsRawFd,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use alacritty_terminal::{
     event::{Event as AlacEvent, EventListener, Notify, WindowSize},
     event_loop::{EventLoop, Msg, Notifier},
     grid::{Dimensions, Scroll},
-    index::{Column, Line, Point, Side},
+    index::{Boundary, Column, Direction, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     sync::FairMutex,
-    term::{Config as TermConfig, SEMANTIC_ESCAPE_CHARS, Term, TermMode, cell::Cell},
+    term::{
+        Config as TermConfig, SEMANTIC_ESCAPE_CHARS, Term, TermMode,
+        cell::Cell,
+        search::{Match, RegexIter, RegexSearch},
+    },
     tty,
     vte::ansi::{
         ClearMode, CursorShape, CursorStyle, Handler, NamedPrivateMode, PrivateMode, Rgb,
@@ -34,6 +47,10 @@ use crate::{
 
 /// Kéo chuột quá chừng này (px) mới tính là bắt đầu chọn chữ, như Zed.
 const SELECTION_DRAG_THRESHOLD: f32 = 2.0;
+/// Đếm kết quả tìm kiếm tới chừng này thì thôi (hiện "1000+").
+pub const SEARCH_COUNT_LIMIT: usize = 1000;
+/// Nhấn Enter rồi chừng này mới xem lệnh đã chạy chưa (lệnh không in gì thì không có dịp nào khác).
+const ENTER_CHECK_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Clone)]
 pub struct Listener(UnboundedSender<AlacEvent>);
@@ -114,6 +131,9 @@ pub struct Content {
     pub bounds: TermBounds,
     pub scrolled_to_bottom: bool,
     pub bottom_row_occupied: bool,
+    /// Đang tìm kiếm: các chỗ khớp trên màn hình; chỗ đang đứng là vùng chọn.
+    pub search_active: bool,
+    pub search_matches: Vec<Match>,
 }
 
 impl Default for Content {
@@ -129,6 +149,8 @@ impl Default for Content {
             bounds: TermBounds::default(),
             scrolled_to_bottom: true,
             bottom_row_occupied: false,
+            search_active: false,
+            search_matches: Vec::new(),
         }
     }
 }
@@ -137,7 +159,36 @@ pub enum TermEvent {
     TitleChanged,
     Bell,
     BlinkChanged(bool),
+    /// Lệnh chạy ở tiền cảnh đã xong, shell lấy lại terminal.
+    CommandDone { command: String, elapsed: Duration },
+    /// Kết quả tìm kiếm đổi (số chỗ khớp, chỗ đang đứng).
+    SearchUpdated,
     Exited,
+}
+
+/// Tìm kiếm đang mở.
+struct Search {
+    regex: RegexSearch,
+    /// Chỗ bắt đầu tìm (đáy màn hình lúc gõ chữ đầu tiên): gõ thêm chữ thì tìm lại từ đây.
+    origin: Option<Point>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SearchStatus {
+    pub count: usize,
+    /// Chỗ đang đứng, đếm từ trên xuống (0 là trên cùng).
+    pub index: Option<usize>,
+    /// Đếm tới SEARCH_COUNT_LIMIT thì thôi.
+    pub capped: bool,
+    /// Biểu thức chính quy sai.
+    pub invalid: bool,
+}
+
+/// Lệnh đang chạy ở tiền cảnh (không phải shell).
+struct Running {
+    pgid: i32,
+    command: String,
+    since: Instant,
 }
 
 enum Internal {
@@ -147,6 +198,9 @@ enum Internal {
     SetSelection(Option<Selection>),
     UpdateSelection(GpuiPoint<Pixels>),
     Copy(Option<bool>),
+    /// Tìm chỗ khớp: `None` là tìm lại từ chỗ bắt đầu (vừa gõ chữ), hướng là sang chỗ kế tiếp.
+    SearchJump(Option<Direction>),
+    Options(Box<TermConfig>),
 }
 
 /// Lệnh chạy trong terminal (mặc định: shell của người dùng) và thư mục bắt đầu.
@@ -173,6 +227,12 @@ pub struct Terminal {
     scroll_multiplier: f32,
     /// Tiến trình chạy trong PTY (shell, hay lệnh của -e).
     pid: u32,
+    /// Bản sao đầu PTY để hỏi nhóm tiến trình đang ở tiền cảnh (tcgetpgrp), như Konsole.
+    master: Option<File>,
+    running: Option<Running>,
+    last_enter: Option<Instant>,
+    search: Option<Search>,
+    pub search_status: SearchStatus,
 }
 
 impl EventEmitter<TermEvent> for Terminal {}
@@ -183,6 +243,7 @@ pub struct Spawned {
     notifier: Notifier,
     rx: futures::channel::mpsc::UnboundedReceiver<AlacEvent>,
     pid: u32,
+    master: Option<File>,
 }
 
 impl Spawned {
@@ -213,21 +274,7 @@ impl Spawned {
         };
 
         let bounds = TermBounds::default();
-        let term_config = TermConfig {
-            scrolling_history: config.scroll_history,
-            default_cursor_style: CursorStyle {
-                shape: match config.cursor_shape {
-                    crate::config::CursorShape::Block => CursorShape::Block,
-                    crate::config::CursorShape::Underline => CursorShape::Underline,
-                    crate::config::CursorShape::Bar => CursorShape::Beam,
-                    crate::config::CursorShape::Hollow => CursorShape::HollowBlock,
-                },
-                blinking: config.blinking == crate::config::Blink::On,
-            },
-            semantic_escape_chars: format!("{SEMANTIC_ESCAPE_CHARS}─"),
-            ..TermConfig::default()
-        };
-        let mut term = Term::new(term_config, &bounds, listener.clone());
+        let mut term = Term::new(term_config(config), &bounds, listener.clone());
         if !config.alternate_scroll {
             term.unset_private_mode(PrivateMode::Named(NamedPrivateMode::AlternateScroll));
         }
@@ -235,16 +282,35 @@ impl Spawned {
 
         let pty = tty::new(&options, bounds.window_size(), 0)?;
         let pid = pty.child().id();
+        let master = pty.file().try_clone().ok();
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
-        Ok(Spawned { term, notifier, rx, pid })
+        Ok(Spawned { term, notifier, rx, pid, master })
+    }
+}
+
+/// Phần thiết lập lõi terminal (cuộn, kiểu con trỏ) lấy từ `Config`.
+fn term_config(config: &Config) -> TermConfig {
+    TermConfig {
+        scrolling_history: config.scroll_history,
+        default_cursor_style: CursorStyle {
+            shape: match config.cursor_shape {
+                crate::config::CursorShape::Block => CursorShape::Block,
+                crate::config::CursorShape::Underline => CursorShape::Underline,
+                crate::config::CursorShape::Bar => CursorShape::Beam,
+                crate::config::CursorShape::Hollow => CursorShape::HollowBlock,
+            },
+            blinking: config.blinking == crate::config::Blink::On,
+        },
+        semantic_escape_chars: format!("{SEMANTIC_ESCAPE_CHARS}─"),
+        ..TermConfig::default()
     }
 }
 
 impl Terminal {
     pub fn new(spawned: Spawned, config: &Config, palette: Palette, cx: &mut Context<Self>) -> Self {
-        let Spawned { term, notifier, mut rx, pid } = spawned;
+        let Spawned { term, notifier, mut rx, pid, master } = spawned;
         // Gom các sự kiện tới cùng lúc (Zed cũng gom như vậy) rồi xử lý trên luồng giao diện.
         cx.spawn(async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -260,6 +326,7 @@ impl Terminal {
                         for event in batch {
                             this.process_event(event, cx);
                         }
+                        this.check_foreground(cx);
                     })
                     .is_ok();
                 if !alive {
@@ -285,6 +352,119 @@ impl Terminal {
             keep_selection_on_copy: config.keep_selection_on_copy,
             scroll_multiplier: config.scroll_multiplier,
             pid,
+            master,
+            running: None,
+            last_enter: None,
+            search: None,
+            search_status: SearchStatus::default(),
+        }
+    }
+
+    /// Thiết lập vừa đổi (bảng Settings): áp cho terminal đang chạy.
+    pub fn apply_config(&mut self, config: &Config) {
+        self.copy_on_select = config.copy_on_select;
+        self.keep_selection_on_copy = config.keep_selection_on_copy;
+        self.scroll_multiplier = config.scroll_multiplier;
+        self.events.push_back(Internal::Options(Box::new(term_config(config))));
+    }
+
+    /// Nhóm tiến trình đang ở tiền cảnh của PTY.
+    fn foreground(&self) -> Option<i32> {
+        let fd = self.master.as_ref()?.as_raw_fd();
+        // SAFETY: tcgetpgrp chỉ đọc trạng thái của fd đang mở (bản dup của đầu PTY do ta giữ).
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        (pgid > 0).then_some(pgid)
+    }
+
+    /// Xem lệnh ở tiền cảnh vừa bắt đầu hay vừa xong. Gọi sau mỗi đợt chữ từ PTY (lệnh xong thì shell
+    /// in lại dấu nhắc) và ngay sau khi nhấn Enter.
+    pub fn check_foreground(&mut self, cx: &mut Context<Self>) {
+        if self.exited {
+            return;
+        }
+        let busy = self.foreground().filter(|&pgid| pgid != self.pid as i32);
+        match (self.running.as_mut(), busy) {
+            (Some(running), Some(pgid)) => {
+                // `lệnh1; lệnh2`: tính cả chuỗi là một lần chạy, tên theo lệnh sau cùng.
+                if running.pgid != pgid {
+                    running.pgid = pgid;
+                    running.command = command_of(pgid);
+                }
+            }
+            (None, Some(pgid)) => {
+                let since = self.last_enter.filter(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or_else(Instant::now);
+                self.running = Some(Running { pgid, command: command_of(pgid), since });
+            }
+            (Some(_), None) => {
+                if let Some(done) = self.running.take() {
+                    cx.emit(TermEvent::CommandDone { command: done.command, elapsed: done.since.elapsed() });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Vừa nhấn Enter: lệnh không in gì lúc bắt đầu (sleep, cp lâu…) thì phải tự xem lại một lần.
+    pub fn entered(&mut self, cx: &mut Context<Self>) {
+        self.last_enter = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ENTER_CHECK_DELAY).await;
+            this.update(cx, |this, cx| this.check_foreground(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Đặt chữ cần tìm; rỗng là thôi tìm. `regex`: coi chữ là biểu thức chính quy (không thì tìm
+    /// đúng chữ đó). Chữ thường hết thì không phân biệt hoa thường (như alacritty).
+    pub fn set_search(&mut self, query: &str, regex: bool, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            if self.search.take().is_some() {
+                self.events.push_back(Internal::SetSelection(None));
+            }
+            self.search_status = SearchStatus::default();
+            cx.emit(TermEvent::SearchUpdated);
+            cx.notify();
+            return;
+        }
+        let pattern = if regex { query.to_string() } else { escape_regex(query) };
+        match RegexSearch::new(&pattern) {
+            Ok(compiled) => {
+                let origin = self.search.as_ref().and_then(|s| s.origin);
+                self.search = Some(Search { regex: compiled, origin });
+                self.events.push_back(Internal::SearchJump(None));
+            }
+            Err(_) => {
+                self.search = None;
+                self.search_status = SearchStatus { invalid: true, ..SearchStatus::default() };
+                cx.emit(TermEvent::SearchUpdated);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sang chỗ khớp kế tiếp: `Direction::Left` là lên trên (cũ hơn), `Right` là xuống dưới.
+    pub fn search_step(&mut self, direction: Direction) {
+        if self.search.is_some() {
+            self.events.push_back(Internal::SearchJump(Some(direction)));
+        }
+    }
+
+    /// Đóng thanh tìm kiếm: bỏ tô các chỗ khớp, giữ vùng chọn ở chỗ đang đứng (để chép được).
+    pub fn end_search(&mut self) {
+        self.search = None;
+        self.search_status = SearchStatus::default();
+    }
+
+    /// Chữ đang chọn (để làm chữ cần tìm).
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
+    /// Thả file vào cửa sổ hay dán file đã chép: đường dẫn (có nháy khi cần), cách nhau bởi dấu cách.
+    pub fn paste_paths(&mut self, paths: &[PathBuf]) {
+        let text: Vec<String> = paths.iter().map(|p| shell_quote(&p.to_string_lossy())).collect();
+        if !text.is_empty() {
+            self.paste(&(text.join(" ") + " "));
         }
     }
 
@@ -359,6 +539,17 @@ impl Terminal {
             }
             None => false,
         }
+    }
+
+    /// Dán chữ từ clipboard. Ở dấu nhắc shell (không phải màn hình phụ của vim, less…), chữ chỉ gồm
+    /// đường dẫn file (file đã chép trong trình quản lý file) thì dán thành đường dẫn có nháy.
+    pub fn paste_clipboard(&mut self, text: &str) {
+        if !self.content.mode.contains(TermMode::ALT_SCREEN)
+            && let Some(paths) = clipboard_paths(text, |p| p.exists())
+        {
+            return self.paste_paths(&paths);
+        }
+        self.paste(text);
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -450,6 +641,10 @@ impl Terminal {
             self.process_internal(event, &mut term, cx);
         }
         self.content = make_content(&term, self.content.bounds);
+        if let Some(search) = self.search.as_mut() {
+            self.content.search_active = true;
+            self.content.search_matches = visible_matches(&term, &mut search.regex);
+        }
     }
 
     fn process_internal(&mut self, event: Internal, term: &mut Term<Listener>, cx: &mut Context<Self>) {
@@ -484,6 +679,12 @@ impl Terminal {
                     }
                 }
             }
+            Internal::SearchJump(step) => {
+                let Some(search) = self.search.as_mut() else { return };
+                self.search_status = search_jump(term, search, step);
+                cx.emit(TermEvent::SearchUpdated);
+            }
+            Internal::Options(options) => term.set_options(*options),
         }
     }
 
@@ -680,6 +881,130 @@ impl Drop for Terminal {
     }
 }
 
+/// Tìm chỗ khớp kế tiếp (hay gần chỗ bắt đầu nhất khi `step` là `None`), chọn nó, cuộn tới nó và
+/// đếm tổng số chỗ khớp.
+fn search_jump(term: &mut Term<Listener>, search: &mut Search, step: Option<Direction>) -> SearchStatus {
+    let bottom_line = term.screen_lines() as i32 - 1 - term.grid().display_offset() as i32;
+    let bottom = Point::new(Line(bottom_line), term.last_column());
+    let origin = *search.origin.get_or_insert(bottom);
+    let focused = term.selection.as_ref().and_then(|s| s.to_range(term));
+    let (direction, from) = match (step, focused) {
+        (Some(Direction::Left), Some(range)) => (Direction::Left, range.start.sub(&*term, Boundary::None, 1)),
+        (Some(Direction::Right), Some(range)) => (Direction::Right, range.end.add(&*term, Boundary::None, 1)),
+        (Some(direction), None) => (direction, origin),
+        (None, _) => (Direction::Left, origin),
+    };
+    let found = term.search_next(&mut search.regex, from, direction, Side::Left, None);
+    match &found {
+        Some(m) => {
+            let mut selection = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+            selection.update(*m.end(), Side::Right);
+            term.selection = Some(selection);
+            term.scroll_to_point(*m.start());
+        }
+        None => term.selection = None,
+    }
+    let mut status = SearchStatus::default();
+    let start = Point::new(term.topmost_line(), Column(0));
+    let end = Point::new(term.bottommost_line(), term.last_column());
+    for m in RegexIter::new(start, end, Direction::Right, term, &mut search.regex) {
+        if status.count == SEARCH_COUNT_LIMIT {
+            status.capped = true;
+            break;
+        }
+        if found.as_ref().is_some_and(|f| f.start() == m.start()) {
+            status.index = Some(status.count);
+        }
+        status.count += 1;
+    }
+    status
+}
+
+/// Các chỗ khớp nằm trong phần đang thấy trên màn hình.
+fn visible_matches(term: &Term<Listener>, regex: &mut RegexSearch) -> Vec<Match> {
+    let offset = term.grid().display_offset() as i32;
+    let start = Point::new(Line(-offset), Column(0));
+    let end = Point::new(Line(term.screen_lines() as i32 - 1 - offset), term.last_column());
+    RegexIter::new(start, end, Direction::Right, term, regex).take(SEARCH_COUNT_LIMIT).collect()
+}
+
+/// Chữ cần tìm thành biểu thức chính quy tìm đúng chữ đó.
+pub fn escape_regex(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Đường dẫn để gõ vào shell: để nguyên nếu chỉ có chữ, số và . / _ - + , : @ % =; không thì bọc
+/// trong nháy đơn (nháy đơn bên trong thành '\'').
+pub fn shell_quote(text: &str) -> String {
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || "/._-+,:@%=".contains(c));
+    if plain { text.to_string() } else { format!("'{}'", text.replace('\'', "'\\''")) }
+}
+
+/// Chữ trong clipboard là danh sách file? Có khi mọi dòng là URI `file://`, hay mọi dòng là đường dẫn
+/// tuyệt đối có thật và (có từ hai dòng, hay đường dẫn cần nháy). Một đường dẫn trơn để nguyên là chữ.
+pub fn clipboard_paths(text: &str, exists: impl Fn(&std::path::Path) -> bool) -> Option<Vec<PathBuf>> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    if lines.iter().all(|l| l.starts_with("file://")) {
+        return lines.iter().map(|l| file_uri_path(l)).collect();
+    }
+    let paths: Vec<PathBuf> = lines.iter().map(PathBuf::from).collect();
+    let all_files = paths.iter().all(|p| p.is_absolute() && exists(p));
+    let needs_list = paths.len() >= 2 || shell_quote(lines[0]) != lines[0];
+    (all_files && needs_list).then_some(paths)
+}
+
+/// `file:///a%20b` → `/a b` (máy này: host rỗng hay localhost).
+fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path.starts_with('/') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Lệnh của nhóm tiến trình `pgid` (đọc /proc), rút gọn để hiện trong thông báo.
+fn command_of(pgid: i32) -> String {
+    let cmdline = std::fs::read(format!("/proc/{pgid}/cmdline")).unwrap_or_default();
+    let mut args = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned());
+    let Some(program) = args.next() else {
+        return std::fs::read_to_string(format!("/proc/{pgid}/comm")).map(|c| c.trim().to_string()).unwrap_or_default();
+    };
+    let program = program.rsplit('/').next().unwrap_or(&program).to_string();
+    shorten(&std::iter::once(program).chain(args).collect::<Vec<_>>().join(" "), 60)
+}
+
+fn shorten(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    text.chars().take(max_chars - 1).collect::<String>() + "…"
+}
+
 fn write_primary(term: &Term<Listener>, cx: &mut Context<Terminal>) {
     if let Some(text) = term.selection_to_string() {
         cx.write_to_primary(ClipboardItem::new_string(text));
@@ -710,6 +1035,8 @@ fn make_content(term: &Term<Listener>, bounds: TermBounds) -> Content {
         bounds,
         scrolled_to_bottom: content.display_offset == 0,
         bottom_row_occupied,
+        search_active: false,
+        search_matches: Vec::new(),
     }
 }
 
@@ -812,6 +1139,77 @@ mod tests {
             Some("https://zed.dev/docs")
         );
         assert_eq!(url_at(&cells, Point::new(Line(0), Column(1))), None);
+    }
+
+    #[test]
+    fn paths_are_quoted_only_when_the_shell_needs_it() {
+        assert_eq!(shell_quote("/home/u/Tải về/ảnh-1.png"), "'/home/u/Tải về/ảnh-1.png'");
+        assert_eq!(shell_quote("/home/u/Tải_về/ảnh-1.png"), "/home/u/Tải_về/ảnh-1.png");
+        assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+        assert_eq!(shell_quote("/a/$HOME"), "'/a/$HOME'");
+    }
+
+    #[test]
+    fn copied_files_paste_as_paths_but_plain_text_stays_text() {
+        let yes = |_: &std::path::Path| true;
+        let no = |_: &std::path::Path| false;
+        assert_eq!(
+            clipboard_paths("file:///home/u/T%E1%BA%A3i%20v%E1%BB%81/a.png\r\nfile:///tmp/b\r\n", no),
+            Some(vec![PathBuf::from("/home/u/Tải về/a.png"), PathBuf::from("/tmp/b")])
+        );
+        assert_eq!(clipboard_paths("/tmp/fm test/a.txt\n/tmp/b.txt", yes).map(|p| p.len()), Some(2));
+        assert_eq!(clipboard_paths("/tmp/fm test/a.txt\n/tmp/b.txt", no), None, "không có thật thì là chữ");
+        assert_eq!(clipboard_paths("/etc/hosts", yes), None, "một đường dẫn trơn: dán nguyên");
+        assert_eq!(clipboard_paths("/tmp/a b", yes), Some(vec![PathBuf::from("/tmp/a b")]));
+        assert_eq!(clipboard_paths("echo hi\nls", yes), None);
+        assert_eq!(clipboard_paths("", yes), None);
+    }
+
+    #[test]
+    fn literal_search_escapes_regex_syntax() {
+        assert_eq!(escape_regex("a.b (c)"), "a\\.b \\(c\\)");
+        assert!(RegexSearch::new(&escape_regex("[x]+?")).is_ok());
+        assert_eq!(shorten("abcdef", 4), "abc…");
+    }
+
+    fn term_with(lines: &[&str]) -> Term<Listener> {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let size = TermBounds {
+            cell_width: px(10.),
+            line_height: px(10.),
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(200.), px(40.))),
+        };
+        let mut term = Term::new(TermConfig::default(), &size, Listener(tx));
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                term.carriage_return();
+                term.linefeed();
+            }
+            for c in line.chars() {
+                term.input(c);
+            }
+        }
+        term
+    }
+
+    #[test]
+    fn search_walks_up_from_the_bottom_and_counts_every_match() {
+        // 6 dòng trên màn hình 4 dòng: 2 dòng đầu đã cuộn lên.
+        let mut term = term_with(&["error 1", "ok", "error 2", "ok", "Error 3", "ok"]);
+        let mut search = Search { regex: RegexSearch::new("error").unwrap(), origin: None };
+        let first = search_jump(&mut term, &mut search, None);
+        assert_eq!((first.count, first.index), (3, Some(2)));
+        let up = search_jump(&mut term, &mut search, Some(Direction::Left));
+        assert_eq!(up.index, Some(1));
+        let up = search_jump(&mut term, &mut search, Some(Direction::Left));
+        assert_eq!(up.index, Some(0));
+        assert_eq!(term.selection_to_string().as_deref(), Some("error"));
+        // Lên nữa thì vòng xuống dưới cùng.
+        assert_eq!(search_jump(&mut term, &mut search, Some(Direction::Left)).index, Some(2));
+        assert_eq!(search_jump(&mut term, &mut search, Some(Direction::Right)).index, Some(0));
+        let mut none = Search { regex: RegexSearch::new("nothing").unwrap(), origin: None };
+        assert_eq!(search_jump(&mut term, &mut none, None), SearchStatus::default());
+        assert!(term.selection.is_none());
     }
 
     #[test]

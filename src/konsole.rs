@@ -27,17 +27,13 @@ pub struct Look {
 impl Look {
     /// Profile mặc định của Konsole, hay `None` khi không có (chưa dùng Konsole, hay chưa đặt profile nào).
     pub fn load() -> Option<Look> {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
-        let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
-        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+        let (config, data) = dirs()?;
         let rc = fs::read_to_string(config.join("konsolerc")).ok()?;
         let name = ini_get(&rc, "Desktop Entry", "DefaultProfile").filter(|n| !n.is_empty())?;
         let profile = fs::read_to_string(data.join("konsole").join(name)).ok()?;
         // Profile không ghi bảng màu thì Konsole dùng Breeze.
         let scheme_name = ini_get(&profile, "Appearance", "ColorScheme").unwrap_or("Breeze");
-        let scheme = [data.join("konsole"), PathBuf::from("/usr/share/konsole")]
-            .iter()
-            .find_map(|dir| fs::read_to_string(dir.join(format!("{scheme_name}.colorscheme"))).ok());
+        let scheme = scheme_dirs().iter().find_map(|dir| fs::read_to_string(dir.join(format!("{scheme_name}.colorscheme"))).ok());
         Some(Look::from_files(&profile, scheme.as_deref()))
     }
 
@@ -59,6 +55,56 @@ impl Look {
             margin: num("TerminalMargin", 1.),
         }
     }
+}
+
+/// Thư mục cấu hình và dữ liệu của người dùng (XDG).
+fn dirs() -> Option<(PathBuf, PathBuf)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    Some((config, data))
+}
+
+/// Nơi Konsole để file .colorscheme: của người dùng trước, rồi của hệ thống.
+fn scheme_dirs() -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = dirs().map(|(_, data)| data.join("konsole")).into_iter().collect();
+    list.push(PathBuf::from("/usr/share/konsole"));
+    list
+}
+
+/// Bảng màu Konsole tên `name` (file `name.colorscheme`).
+pub fn scheme(name: &str) -> Option<Palette> {
+    if name.contains('/') {
+        return None;
+    }
+    scheme_dirs()
+        .iter()
+        .find_map(|dir| fs::read_to_string(dir.join(format!("{name}.colorscheme"))).ok())
+        .and_then(|text| scheme_palette(&text))
+}
+
+/// Mọi bảng màu Konsole tìm được: (tên file, tên hiện ra (`Description`), bảng màu), xếp theo tên.
+pub fn schemes() -> Vec<(String, String, Palette)> {
+    let mut list: Vec<(String, String, Palette)> = Vec::new();
+    for dir in scheme_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "colorscheme") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            if list.iter().any(|(s, ..)| *s == stem) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else { continue };
+            let Some(palette) = scheme_palette(&text) else { continue };
+            let name = ini_get(&text, "General", "Description").filter(|d| !d.is_empty()).unwrap_or(&stem).to_string();
+            list.push((stem, name, palette));
+        }
+    }
+    list.sort_by_key(|(_, name, _)| name.to_lowercase());
+    list
 }
 
 /// Giá trị `key` trong mục `[section]` của file kiểu INI.

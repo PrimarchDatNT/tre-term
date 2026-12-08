@@ -1,8 +1,8 @@
 //! Phần tử GPUI vẽ lưới terminal. Chép theo crates/terminal_view/src/terminal_element.rs của
 //! Zed 1.31 (GPL-3.0): gom các ô cùng kiểu chữ thành một đoạn rồi nhờ GPUI dàn chữ với bề rộng ô cố
 //! định, gộp nền thành ít hình chữ nhật nhất, vẽ ký tự khối bằng hình chữ nhật cho liền mạch, vẽ vùng
-//! chọn bo góc và con trỏ như editor của Zed. Bỏ các phần chỉ Zed cần (tìm kiếm, tooltip link, khối
-//! dưới con trỏ, chỉnh tương phản).
+//! chọn bo góc và con trỏ như editor của Zed, tô các chỗ khớp khi tìm kiếm. Bỏ các phần chỉ Zed cần
+//! (tooltip link, khối dưới con trỏ, chỉnh tương phản).
 
 use std::{cmp::Ordering, mem};
 
@@ -34,6 +34,9 @@ pub struct LayoutState {
     block_element_rects: Vec<BlockElementLayoutRect>,
     rects: Vec<LayoutRect>,
     selection: Option<(SelectionRange, Hsla)>,
+    /// Chỗ khớp khi tìm kiếm (trừ chỗ đang đứng, là vùng chọn).
+    search_matches: Vec<SelectionRange>,
+    match_color: Hsla,
     cursor: Option<CursorLayout>,
     ime_cursor_bounds: Option<Bounds<Pixels>>,
     background_color: Hsla,
@@ -760,7 +763,20 @@ impl Element for TerminalElement {
                 let terminal = self.terminal.read(cx);
                 let content = &terminal.content;
                 let display_offset = content.display_offset;
-                let selection = content.selection.map(|s| (s, palette.selection));
+                // Đang tìm kiếm: mọi chỗ khớp tô vàng nhạt, chỗ đang đứng (vùng chọn) vàng đậm hơn.
+                let match_base = palette.ansi[11];
+                let match_color = Hsla { a: 0.25, ..match_base };
+                let selection_color = if content.search_active {
+                    Hsla { a: 0.55, ..match_base }
+                } else {
+                    palette.selection
+                };
+                let selection = content.selection.map(|s| (s, selection_color));
+                let search_matches = content
+                    .search_matches
+                    .iter()
+                    .map(|m| SelectionRange::new(*m.start(), *m.end(), false))
+                    .collect();
                 let (rects, batched_text_runs, block_element_rects) =
                     TerminalElement::layout_grid(content.cells.iter(), &text_style, &palette);
 
@@ -826,6 +842,8 @@ impl Element for TerminalElement {
                     block_element_rects,
                     rects,
                     selection,
+                    search_matches,
+                    match_color,
                     cursor,
                     ime_cursor_bounds,
                     background_color: palette.background,
@@ -871,14 +889,26 @@ impl Element for TerminalElement {
                     rect.paint(origin, &layout.dimensions, window);
                 }
 
+                let corner_radius = if layout.rounded_selection {
+                    0.15 * layout.dimensions.line_height
+                } else {
+                    Pixels::ZERO
+                };
+                for range in &layout.search_matches {
+                    if let Some((start_y, lines)) = to_highlighted_range_lines(range, layout, origin) {
+                        HighlightedRange {
+                            start_y,
+                            line_height: layout.dimensions.line_height,
+                            lines,
+                            color: layout.match_color,
+                            corner_radius,
+                        }
+                        .paint(window);
+                    }
+                }
                 if let Some((range, color)) = layout.selection
                     && let Some((start_y, lines)) = to_highlighted_range_lines(&range, layout, origin)
                 {
-                    let corner_radius = if layout.rounded_selection {
-                        0.15 * layout.dimensions.line_height
-                    } else {
-                        Pixels::ZERO
-                    };
                     HighlightedRange {
                         start_y,
                         line_height: layout.dimensions.line_height,

@@ -1,22 +1,28 @@
 //! Khung nhìn terminal: nhận phím (phím tắt như Zed trên Linux), bộ gõ (IME), nháy con trỏ, cuộn,
-//! phóng to chữ, menu chuột phải, tiêu đề cửa sổ, đổi màu theo chế độ sáng/tối của hệ thống.
+//! phóng to chữ, menu chuột phải, tìm kiếm, bảng Settings, chuông và thông báo, thả file vào, tiêu đề
+//! cửa sổ, đổi màu theo chế độ sáng/tối của hệ thống.
 //! Theo crates/terminal_view/src/terminal_view.rs của Zed 1.31 (GPL-3.0).
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::{grid::Scroll, index::Direction};
 use gpui::{
-    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla,
-    KeyBinding, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Render, Rgba,
-    ScrollDelta, ScrollEvent, Subscription, TouchPhase, Window, WindowAppearance, actions, anchored,
-    deferred, div, prelude::*, px,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable, Hsla, KeyBinding, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Subscription, SystemNotification, TouchPhase,
+    Window, WindowAppearance, actions, anchored, deferred, div, prelude::*, px, relative,
 };
 
 use crate::{
     config::{Blink, Config, Palette},
     element::TerminalElement,
+    input::{InputEvent, InputStyle, TextInput},
     menu::{Command, ContextMenu, Row},
-    term::{TermEvent, Terminal},
+    settings::Shared,
+    term::{SEARCH_COUNT_LIMIT, TermEvent, Terminal},
 };
 
 actions!(
@@ -38,10 +44,22 @@ actions!(
         SendCtrlDelete,
         NewWindow,
         CloseWindow,
+        Find,
+        OpenSettings,
+        SearchUp,
+        SearchDown,
+        CloseSearch,
+        CloseSettings,
     ]
 );
 
 const CONTEXT: &str = "Terminal";
+const SEARCH_CONTEXT: &str = "SearchBar";
+const SETTINGS_CONTEXT: &str = "Settings";
+/// Màn hình nháy khi có chuông lâu chừng này.
+const BELL_FLASH: Duration = Duration::from_millis(120);
+/// Chuông ở cửa sổ đang ẩn: mỗi cửa sổ báo nhiều nhất một lần trong chừng này.
+const BELL_NOTIFY_GAP: Duration = Duration::from_secs(5);
 /// Chu kỳ nháy con trỏ của Zed.
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 /// Ctrl+lăn chuột: GPUI báo 3 dòng mỗi nấc bánh xe, mỗi nấc đổi cỡ chữ 1 px.
@@ -51,7 +69,7 @@ const ZOOM_PX_PER_STEP: f32 = 24.;
 const MIN_FONT_SIZE: f32 = 6.;
 const MAX_FONT_SIZE: f32 = 100.;
 /// Font của menu: font giao diện của TRE; máy không có thì GPUI tự dùng Noto Sans, DejaVu Sans…
-const MENU_FONT: &str = "Google Sans";
+pub const MENU_FONT: &str = "Google Sans";
 /// Cửa sổ mất focus quá chừng này mới đóng menu: sway gửi mất focus rồi nhận lại ngay mỗi khi có
 /// bàn phím mới (bàn phím ảo của bộ gõ, wtype…), không nên vì thế mà đóng menu.
 const MENU_BLUR_GRACE: Duration = Duration::from_millis(150);
@@ -82,7 +100,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-0", ResetFontSize, c),
         KeyBinding::new("ctrl-shift-n", NewWindow, c),
         KeyBinding::new("ctrl-shift-w", CloseWindow, c),
+        KeyBinding::new("ctrl-shift-f", Find, c),
+        KeyBinding::new("ctrl-,", OpenSettings, c),
+        // Trong thanh tìm kiếm: Enter / ↑ / F3 lên chỗ cũ hơn, Shift+Enter / ↓ / Shift+F3 xuống.
+        KeyBinding::new("enter", SearchUp, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("up", SearchUp, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("f3", SearchUp, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("shift-enter", SearchDown, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("down", SearchDown, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("shift-f3", SearchDown, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("escape", CloseSearch, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("escape", CloseSettings, Some(SETTINGS_CONTEXT)),
     ]);
+}
+
+/// Thanh tìm kiếm đang mở.
+struct SearchBar {
+    input: Entity<TextInput>,
+    /// Coi chữ gõ vào là biểu thức chính quy.
+    regex: bool,
+    _subscription: Subscription,
 }
 
 pub struct TerminalView {
@@ -101,6 +138,17 @@ pub struct TerminalView {
     menu: Option<ContextMenu>,
     /// Phần lăn chuột (giữ Ctrl) chưa đủ một bậc cỡ chữ.
     zoom_scroll: f32,
+    search: Option<SearchBar>,
+    settings_open: bool,
+    settings_focus: FocusHandle,
+    /// Cuộn hai danh sách font / bảng màu trong bảng Settings.
+    settings_scrolls: (ScrollHandle, ScrollHandle),
+    /// Đang nháy màn hình vì chuông.
+    bell_flash: bool,
+    bell_epoch: usize,
+    last_bell_notice: Option<Instant>,
+    /// Đã gửi thông báo cho cửa sổ này (để bỏ đi khi người dùng quay lại).
+    notified: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,8 +182,17 @@ impl TerminalView {
                     this.close_menu(cx);
                 }
             }),
-            // Sang cửa sổ khác thì menu đóng.
+            // Thiết lập đổi (bảng Settings của cửa sổ này hay cửa sổ khác): áp ngay.
+            cx.observe_global_in::<Shared>(window, |this, window, cx| this.config_changed(window, cx)),
+            // Sang cửa sổ khác thì menu đóng; quay lại thì bỏ các thông báo của cửa sổ này.
             cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.notified {
+                    this.notified = false;
+                    let id = window.window_handle().window_id().as_u64();
+                    for kind in ["bell", "done"] {
+                        cx.dismiss_system_notification(&notification_tag(id, kind)).detach();
+                    }
+                }
                 if window.is_window_active() || this.menu.is_none() {
                     return;
                 }
@@ -163,8 +220,43 @@ impl TerminalView {
             terminal_blinking: false,
             menu: None,
             zoom_scroll: 0.,
+            search: None,
+            settings_open: false,
+            settings_focus: cx.focus_handle(),
+            settings_scrolls: (ScrollHandle::new(), ScrollHandle::new()),
+            bell_flash: false,
+            bell_epoch: 0,
+            last_bell_notice: None,
+            notified: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Thiết lập chung vừa đổi: màu, cỡ chữ, con trỏ, cuộn… áp cho cửa sổ này.
+    fn config_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = cx.global::<Shared>().config.clone();
+        if Rc::ptr_eq(&config, &self.config) {
+            return;
+        }
+        if config.font_size != self.config.font_size {
+            self.font_size = config.font_size;
+        }
+        self.config = config.clone();
+        self.dark = config.dark_mode.unwrap_or_else(|| is_dark(window.appearance()));
+        let palette = self.palette().clone();
+        self.terminal.update(cx, |t, _| {
+            t.palette = palette;
+            t.apply_config(&config);
+        });
+        if let Some(search) = &self.search {
+            let style = self.input_style();
+            search.input.update(cx, |input, cx| {
+                input.style = style;
+                cx.notify();
+            });
+        }
+        self.restart_blink(window, cx);
+        cx.notify();
     }
 
     pub fn palette(&self) -> &Palette {
@@ -200,9 +292,65 @@ impl TerminalView {
                 self.terminal_blinking = *blinking;
                 self.restart_blink(window, cx);
             }
-            TermEvent::Bell => {}
+            TermEvent::Bell => self.bell(window, cx),
+            TermEvent::CommandDone { command, elapsed } => {
+                let config = &self.config;
+                if config.notify_done
+                    && !window.is_window_active()
+                    && elapsed.as_secs() >= u64::from(config.notify_after)
+                    && !command.is_empty()
+                {
+                    let body = format!("Finished after {} · {}", format_duration(*elapsed), self.title(cx));
+                    self.notify_system(window, "done", command.clone(), body, cx);
+                }
+            }
+            TermEvent::SearchUpdated => cx.notify(),
             TermEvent::Exited => window.remove_window(),
         }
+    }
+
+    fn title(&self, cx: &App) -> String {
+        self.terminal.read(cx).title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "Terminal".into())
+    }
+
+    /// Chuông: cửa sổ đang xem thì nháy màn hình, đang ẩn thì gửi thông báo.
+    fn bell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            if !self.config.visual_bell {
+                return;
+            }
+            self.bell_epoch += 1;
+            self.bell_flash = true;
+            cx.notify();
+            let epoch = self.bell_epoch;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BELL_FLASH).await;
+                this.update(cx, |this, cx| {
+                    if this.bell_epoch == epoch {
+                        this.bell_flash = false;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else if self.config.bell_notify && self.last_bell_notice.is_none_or(|t| t.elapsed() > BELL_NOTIFY_GAP) {
+            self.last_bell_notice = Some(Instant::now());
+            let title = self.title(cx);
+            self.notify_system(window, "bell", title, "Bell".into(), cx);
+        }
+    }
+
+    /// Thông báo của hệ thống; bấm vào thì cửa sổ này được đưa ra trước (xem `main`).
+    fn notify_system(&mut self, window: &Window, kind: &str, title: String, body: String, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id().as_u64();
+        cx.show_system_notification(SystemNotification {
+            tag: notification_tag(id, kind).into(),
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+        self.notified = true;
     }
 
     fn blink_enabled(&self) -> bool {
@@ -260,6 +408,10 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Phím gõ trong thanh tìm kiếm hay bảng Settings cũng đi qua đây: không gửi vào terminal.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         self.restart_blink(window, cx);
         if self.menu_key(&event.keystroke, window, cx) {
             return cx.stop_propagation();
@@ -268,7 +420,15 @@ impl TerminalView {
         if event.prefer_character_input && event.keystroke.key_char.is_some() {
             return;
         }
-        if self.terminal.update(cx, |t, _| t.try_keystroke(&event.keystroke)) {
+        let enter = event.keystroke.key == "enter";
+        let sent = self.terminal.update(cx, |t, cx| {
+            let sent = t.try_keystroke(&event.keystroke);
+            if sent && enter {
+                t.entered(cx);
+            }
+            sent
+        });
+        if sent {
             cx.stop_propagation();
         }
     }
@@ -293,7 +453,13 @@ impl TerminalView {
 
     pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
-            self.terminal.update(cx, |t, _| t.input(text.to_string().into_bytes()));
+            let enter = text.contains(['\r', '\n']);
+            self.terminal.update(cx, |t, cx| {
+                t.input(text.to_string().into_bytes());
+                if enter {
+                    t.entered(cx);
+                }
+            });
         }
     }
 
@@ -405,8 +571,168 @@ impl TerminalView {
             Command::OpenFolder(path) => cx.open_with_system(&path),
             Command::NewWindow => self.new_window(cx),
             Command::CloseWindow => window.remove_window(),
+            Command::Find => self.open_search(window, cx),
+            Command::Settings => self.open_settings(window, cx),
         }
         cx.notify();
+    }
+
+    fn input_style(&self) -> InputStyle {
+        let p = self.palette();
+        InputStyle {
+            text: p.foreground,
+            placeholder: mix(p.foreground, p.background, 0.5),
+            selection: Hsla { a: 0.3, ..p.ansi[12] },
+            cursor: p.foreground,
+        }
+    }
+
+    /// Ctrl+Shift+F: mở thanh tìm kiếm (chữ đang chọn trên một dòng thành chữ cần tìm), hay đưa con
+    /// trỏ về ô tìm kiếm và chọn hết chữ trong đó nếu thanh đã mở.
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        // Chữ đang chọn chỉ lấy khi mới mở; thanh đang mở thì vùng chọn là chỗ khớp, giữ chữ đã gõ.
+        let selected = self.search.is_none().then(|| self.terminal.read(cx).selected_text()).flatten().filter(|t| {
+            !t.contains('\n') && !t.trim().is_empty() && t.chars().count() <= 200
+        });
+        if self.search.is_none() {
+            let style = self.input_style();
+            let input = cx.new(|cx| TextInput::new("Find", style, cx));
+            let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Changed => this.search_changed(cx),
+            });
+            self.search = Some(SearchBar { input, regex: false, _subscription: subscription });
+        }
+        let Some(search) = &self.search else { return };
+        let input = search.input.clone();
+        input.update(cx, |input, cx| match selected {
+            Some(text) => input.set_text(&text, cx),
+            None => input.select_all_text(cx),
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &self.search else { return };
+        let query = search.input.read(cx).text().to_string();
+        let regex = search.regex;
+        self.terminal.update(cx, |t, cx| t.set_search(&query, regex, cx));
+    }
+
+    fn toggle_search_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.search.as_mut() else { return };
+        search.regex = !search.regex;
+        let focus = search.input.focus_handle(cx);
+        self.search_changed(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn search_step(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        self.terminal.update(cx, |t, _| t.search_step(direction));
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            self.terminal.update(cx, |t, _| t.end_search());
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if !self.settings_open {
+            let (font, scheme) = crate::panel::selected_rows(cx);
+            self.settings_scrolls.0.scroll_to_item(font);
+            self.settings_scrolls.1.scroll_to_item(scheme);
+        }
+        self.settings_open = true;
+        window.focus(&self.settings_focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    /// Thanh tìm kiếm nổi ở góc trên bên phải.
+    fn render_search(&self, search: &SearchBar, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let (bg, fg) = (p.background, p.foreground);
+        let panel_bg = mix(bg, fg, 0.06);
+        let border = mix(bg, fg, 0.16);
+        let button_hover = mix(bg, fg, 0.2);
+        let muted = mix(fg, bg, 0.45);
+        let status = self.terminal.read(cx).search_status;
+        let empty = search.input.read(cx).text().is_empty();
+        let (label, bad) = search_label(status, empty);
+        let button = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(px(24.))
+                .min_w(px(26.))
+                .px(px(5.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |d| d.bg(mix(bg, fg, 0.26)))
+                .hover(|s| s.bg(button_hover))
+                .child(label)
+        };
+        div()
+            .id("search-bar")
+            .absolute()
+            .top(px(8.))
+            .right(px(14.))
+            .w(px(420.))
+            .max_w(relative(0.94))
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .bg(panel_bg)
+            .border_1()
+            .border_color(border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .occlude()
+            .cursor_default()
+            .key_context(SEARCH_CONTEXT)
+            .on_action(cx.listener(|this, _: &SearchUp, _, cx| this.search_step(Direction::Left, cx)))
+            .on_action(cx.listener(|this, _: &SearchDown, _, cx| this.search_step(Direction::Right, cx)))
+            .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.close_search(window, cx)))
+            .font_family(MENU_FONT)
+            .text_size(px(13.5))
+            .line_height(px(18.))
+            .text_color(fg)
+            .child(div().flex_1().min_w(px(60.)).overflow_hidden().child(search.input.clone()))
+            .child(div().flex_none().px(px(6.)).text_color(if bad { p.ansi[9] } else { muted }).child(label))
+            .child(
+                button("search-regex", ".*", search.regex)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search_regex(window, cx))),
+            )
+            .child(
+                button("search-up", "↑", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.search_step(Direction::Left, cx))),
+            )
+            .child(
+                button("search-down", "↓", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.search_step(Direction::Right, cx))),
+            )
+            .child(
+                button("search-close", "✕", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+            )
+            .into_any_element()
     }
 
     /// Menu nổi trên terminal. Lớp trong suốt phủ cả cửa sổ để bấm ra ngoài thì chỉ đóng menu (chuột
@@ -562,10 +888,58 @@ impl TerminalView {
             self.terminal.update(cx, |t, _| t.input(&b"\x16"[..]));
             return;
         }
+        // File đã chép trong trình quản lý file: dán đường dẫn của chúng.
+        let paths = item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty() => Some(paths.paths().to_vec()),
+            _ => None,
+        });
+        if let Some(paths) = paths {
+            self.terminal.update(cx, |t, _| t.paste_paths(&paths));
+            return;
+        }
         if let Some(text) = item.text() {
-            self.terminal.update(cx, |t, _| t.paste(&text));
+            self.terminal.update(cx, |t, _| t.paste_clipboard(&text));
         }
     }
+}
+
+/// Tag của thông báo: id cửa sổ + loại, để bấm vào thì biết đưa cửa sổ nào ra trước.
+pub fn notification_tag(window_id: u64, kind: &str) -> String {
+    format!("{window_id}:{kind}")
+}
+
+/// Id cửa sổ trong tag của thông báo.
+pub fn window_of_tag(tag: &str) -> Option<u64> {
+    tag.split_once(':')?.0.parse().ok()
+}
+
+/// "42 s", "2 min 05 s", "1 h 03 min".
+pub fn format_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min {:02} s", s / 60, s % 60),
+        _ => format!("{} h {:02} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// Chữ bên phải ô tìm kiếm: "3/27", "No results"…; `true` khi là lỗi (tô đỏ).
+fn search_label(status: crate::term::SearchStatus, empty: bool) -> (SharedString, bool) {
+    if status.invalid {
+        return ("Invalid regex".into(), true);
+    }
+    if empty {
+        return ("".into(), false);
+    }
+    if status.count == 0 {
+        return ("No results".into(), true);
+    }
+    let total = if status.capped { format!("{SEARCH_COUNT_LIMIT}+") } else { status.count.to_string() };
+    let label = match status.index {
+        Some(i) => format!("{}/{total}", i + 1),
+        None => format!("?/{total}"),
+    };
+    (label.into(), false)
 }
 
 /// Phím điều khiển menu (không kèm phím bổ trợ).
@@ -580,7 +954,7 @@ fn is_modifier_tap(keystroke: &Keystroke) -> bool {
 }
 
 /// Pha màu `a` với `b` theo tỉ lệ `t` (0: `a`, 1: `b`), để menu ăn theo màu của theme.
-fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (a.to_rgb(), b.to_rgb());
     let lerp = |x: f32, y: f32| x + (y - x) * t;
     Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: 1. }.into()
@@ -599,8 +973,15 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let background = self.palette().background;
+        let palette = self.palette().clone();
+        let background = palette.background;
         let menu = self.menu.as_ref().map(|menu| self.render_menu(menu, cx));
+        let search = self.search.as_ref().map(|search| self.render_search(search, cx));
+        let settings = self
+            .settings_open
+            .then(|| crate::panel::render(&palette, &self.settings_focus, &self.settings_scrolls, window, cx));
+        let flash = Hsla { a: 0.12, ..palette.foreground };
+        let drop_tint = Hsla { a: 0.10, ..palette.ansi[12] };
         div()
             .id("terminal-view")
             .relative()
@@ -632,7 +1013,15 @@ impl Render for TerminalView {
                 this.terminal.update(cx, |t, _| t.input(&b"\x1b[3;5~"[..]));
             }))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_search(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)))
             .on_key_down(cx.listener(Self::key_down))
+            // Thả file (từ trình quản lý file…) vào cửa sổ: gõ đường dẫn của chúng như khi dán.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.terminal.update(cx, |t, _| t.paste_paths(paths.paths()));
+            }))
             .child(TerminalElement::new(
                 self.terminal.clone(),
                 cx.entity(),
@@ -640,6 +1029,48 @@ impl Render for TerminalView {
                 focused,
                 self.should_show_cursor(focused),
             ))
+            // Lớp trong suốt phủ terminal: tô màu nhạt khi đang kéo file qua, và khi nháy vì chuông.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .when(self.bell_flash, |d| d.bg(flash))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_tint)),
+            )
+            .children(search)
+            .children(settings)
             .children(menu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::SearchStatus;
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(format_duration(Duration::from_secs(42)), "42 s");
+        assert_eq!(format_duration(Duration::from_secs(125)), "2 min 05 s");
+        assert_eq!(format_duration(Duration::from_secs(3780)), "1 h 03 min");
+    }
+
+    #[test]
+    fn notification_tags_carry_the_window() {
+        assert_eq!(window_of_tag(&notification_tag(17, "done")), Some(17));
+        assert_eq!(window_of_tag("bogus"), None);
+    }
+
+    #[test]
+    fn search_label_counts_from_the_top() {
+        let status = SearchStatus { count: 27, index: Some(2), ..Default::default() };
+        assert_eq!(search_label(status, false), ("3/27".into(), false));
+        let capped = SearchStatus { count: SEARCH_COUNT_LIMIT, capped: true, ..Default::default() };
+        assert_eq!(search_label(capped, false).0, SharedString::from("?/1000+"));
+        assert_eq!(search_label(SearchStatus::default(), false), ("No results".into(), true));
+        assert_eq!(search_label(SearchStatus::default(), true), ("".into(), false));
+        assert_eq!(search_label(SearchStatus { invalid: true, ..Default::default() }, false).1, true);
     }
 }

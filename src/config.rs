@@ -66,22 +66,40 @@ pub struct Config {
     pub dark: Palette,
     /// None = theo sáng/tối của hệ thống (như "mode": "system" của Zed).
     pub dark_mode: Option<bool>,
+    /// Chuông (BEL) ở cửa sổ đang xem: nháy màn hình.
+    pub visual_bell: bool,
+    /// Chuông ở cửa sổ đang ẩn: thông báo của hệ thống.
+    pub bell_notify: bool,
+    /// Lệnh chạy lâu xong ở cửa sổ đang ẩn: thông báo của hệ thống.
+    pub notify_done: bool,
+    /// Giây: lệnh chạy lâu hơn chừng này mới báo.
+    pub notify_after: u32,
 }
 
 const BUILTIN: &str = include_str!("../themes/builtin.json");
 
 impl Config {
+    /// Thiết lập đầy đủ: Konsole / Zed rồi tới thiết lập riêng của tre-term (`settings`).
+    #[cfg(test)]
     pub fn load() -> Config {
+        let (base, themes) = Self::base();
+        crate::settings::Settings::load().apply(&base, &themes)
+    }
+
+    /// Thiết lập theo Zed rồi profile Konsole, chưa tính thiết lập riêng của tre-term; kèm mọi theme
+    /// Zed tìm được (để chọn bảng màu).
+    pub fn base() -> (Config, Vec<Value>) {
         let settings = zed_dir(Dir::Config)
             .map(|dir| dir.join("settings.json"))
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|text| serde_json_lenient::from_str::<Value>(&text).ok())
             .unwrap_or(Value::Null);
-        let mut config = Self::from_settings(&settings);
+        let themes = all_themes();
+        let mut config = Self::from_settings_in(&settings, &themes);
         if let Some(look) = crate::konsole::Look::load() {
             config.apply_konsole(look);
         }
-        config
+        (config, themes)
     }
 
     /// Font và màu của profile Konsole mặc định thay cho phần lấy từ Zed. Konsole chỉ có một bảng màu
@@ -105,7 +123,12 @@ impl Config {
         }
     }
 
-    fn from_settings(s: &Value) -> Config {
+    #[cfg(test)]
+    pub fn from_settings(s: &Value) -> Config {
+        Self::from_settings_in(s, &all_themes())
+    }
+
+    fn from_settings_in(s: &Value, themes: &[Value]) -> Config {
         let t = &s["terminal"];
         let num = |v: &Value| v.as_f64().map(|n| n as f32);
         let font_family: SharedString = t["font_family"]
@@ -177,12 +200,11 @@ impl Config {
             _ => (None, "One Light".into(), "Frog Green".into()),
         };
         // Tên theme đơn ("theme": "X") dùng cho cả hai chế độ: chọn chế độ theo theme đó.
-        let themes = all_themes();
         let single = matches!(&s["theme"], Value::String(_));
-        let light = palette(&themes, &light_name, false);
-        let dark = palette(&themes, &dark_name, true);
+        let light = palette(themes, &light_name, false);
+        let dark = palette(themes, &dark_name, true);
         let dark_mode = if single {
-            Some(theme_is_dark(&themes, &dark_name))
+            Some(theme_is_dark(themes, &dark_name))
         } else {
             dark_mode
         };
@@ -210,8 +232,19 @@ impl Config {
             light,
             dark,
             dark_mode,
+            visual_bell: true,
+            bell_notify: true,
+            notify_done: true,
+            notify_after: 10,
         }
     }
+}
+
+/// Bảng màu của theme Zed tên `name` (nếu có) và theme đó là nền tối hay không.
+pub fn zed_theme(themes: &[Value], name: &str) -> Option<(Palette, bool)> {
+    find(themes, name)?;
+    let dark = theme_is_dark(themes, name);
+    Some((palette(themes, name, dark), dark))
 }
 
 enum Dir {
@@ -235,7 +268,7 @@ fn zed_dir(which: Dir) -> Option<PathBuf> {
 
 /// Mọi theme biết được: theme người dùng (~/.config/zed/themes), theme từ extension,
 /// rồi tới các theme dựng sẵn. Theme tìm thấy trước thắng.
-fn all_themes() -> Vec<Value> {
+pub fn all_themes() -> Vec<Value> {
     let mut files = Vec::new();
     if let Some(dir) = zed_dir(Dir::Config) {
         files.extend(json_files(&dir.join("themes")));

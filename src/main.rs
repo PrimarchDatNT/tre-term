@@ -1,14 +1,18 @@
 //! tre-term: terminal của TRE. Lõi là alacritty_terminal (đúng bản Zed dùng), giao diện là GPUI của
 //! Zed 1.31, phần vẽ chép theo terminal của Zed, nên chữ hiện ra giống hệt terminal trong Zed.
-//! Thiết lập đọc từ ~/.config/zed/settings.json (phần "terminal" và "theme").
+//! Thiết lập đọc từ ~/.config/zed/settings.json (phần "terminal" và "theme"), profile Konsole mặc định,
+//! rồi ~/.config/tre-term/settings.json (bảng Settings).
 
 mod config;
 mod element;
 mod gpu_hint;
+mod input;
 mod keys;
 mod konsole;
 mod menu;
 mod mouse;
+mod panel;
+mod settings;
 mod term;
 mod view;
 
@@ -21,18 +25,19 @@ use gpui::{
 
 use crate::{
     config::Config,
+    settings::Shared,
     term::{Launch, Spawned, Terminal},
     view::TerminalView,
 };
 
 const USAGE: &str = "Cách dùng: tre-term [-d|--working-directory THƯ_MỤC] [-e|--command LỆNH [THAM_SỐ...]]
 
-Mở terminal chạy shell của bạn (hoặc LỆNH). Font, cỡ chữ và màu lấy từ ~/.config/zed/settings.json
-(phần \"terminal\" và \"theme\") để giống terminal trong Zed.
+Mở terminal chạy shell của bạn (hoặc LỆNH). Font, cỡ chữ và màu lấy từ profile Konsole mặc định hay
+~/.config/zed/settings.json, đổi được trong bảng Settings (Ctrl+,), lưu ở ~/.config/tre-term/settings.json.
 
-Phím tắt: Ctrl+Shift+C/V chép/dán, Ctrl+Shift+A chọn hết, Ctrl+Shift+L xoá màn hình,
+Phím tắt: Ctrl+Shift+C/V chép/dán, Ctrl+Shift+A chọn hết, Ctrl+Shift+F tìm, Ctrl+Shift+L xoá màn hình,
 Shift+PgUp/PgDn/Home/End cuộn, Ctrl+=/−/0 hay Ctrl+lăn chuột cỡ chữ, Ctrl+Shift+N cửa sổ mới,
-Ctrl+Shift+W đóng, chuột phải mở menu.";
+Ctrl+Shift+W đóng, Ctrl+, thiết lập, chuột phải mở menu.";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Launch>, String> {
     let mut args = args.into_iter();
@@ -161,17 +166,29 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let config = Rc::new(Config::load());
+    let shared = Shared::load();
 
     gpui_platform::application().run(move |cx: &mut App| {
         view::bind_keys(cx);
+        input::bind_keys(cx);
+        // Tên hiện trên thông báo (chuông, lệnh chạy xong).
+        cx.set_app_identity("tre-term", "tre-term");
+        // Bấm vào thông báo: đưa cửa sổ gửi nó ra trước.
+        cx.on_system_notification_response(|response, cx| {
+            let Some(id) = view::window_of_tag(&response.tag) else { return };
+            if let Some(window) = cx.windows().into_iter().find(|w| w.window_id().as_u64() == id) {
+                window.update(cx, |_, window, _| window.activate_window()).ok();
+            }
+        });
+        let config = shared.config.clone();
+        cx.set_global(shared);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        open_window(config.clone(), &launch, cx);
+        open_window(config, &launch, cx);
     });
     ExitCode::SUCCESS
 }

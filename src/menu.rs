@@ -16,6 +16,8 @@ pub enum Command {
     OpenFolder(PathBuf),
     NewWindow,
     CloseWindow,
+    Find,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +58,7 @@ impl ContextMenu {
             item("Copy", Some("Ctrl+Shift+C"), Command::Copy, has_selection),
             item("Paste", Some("Ctrl+Shift+V"), Command::Paste, true),
             item("Select All", Some("Ctrl+Shift+A"), Command::SelectAll, true),
+            item("Find…", Some("Ctrl+Shift+F"), Command::Find, true),
         ];
         if let Some(link) = link {
             rows.push(Row::Separator);
@@ -73,6 +76,8 @@ impl ContextMenu {
         }
         rows.push(item("New Window", Some("Ctrl+Shift+N"), Command::NewWindow, true));
         rows.push(item("Close Window", Some("Ctrl+Shift+W"), Command::CloseWindow, true));
+        rows.push(Row::Separator);
+        rows.push(item("Settings…", Some("Ctrl+,"), Command::Settings, true));
         ContextMenu { position, rows, selected: None }
     }
 
@@ -135,7 +140,10 @@ mod tests {
         let plain = ContextMenu::new(point(px(0.), px(0.)), true, None, None);
         assert_eq!(
             labels(&plain),
-            ["Copy", "Paste", "Select All", "-", "Clear", "zoom", "-", "New Window", "Close Window"]
+            [
+                "Copy", "Paste", "Select All", "Find…", "-", "Clear", "zoom", "-", "New Window", "Close Window",
+                "-", "Settings…"
+            ]
         );
         let full = ContextMenu::new(
             point(px(0.), px(0.)),
@@ -146,13 +154,13 @@ mod tests {
         assert_eq!(
             labels(&full),
             [
-                "Copy", "Paste", "Select All", "-", "Open Link", "Copy Link", "-", "Clear", "zoom", "-",
-                "Open Folder", "New Window", "Close Window"
+                "Copy", "Paste", "Select All", "Find…", "-", "Open Link", "Copy Link", "-", "Clear", "zoom",
+                "-", "Open Folder", "New Window", "Close Window", "-", "Settings…"
             ]
         );
         assert!(!full.is_selectable(0), "không có chữ đang chọn thì Copy mờ");
         assert_eq!(
-            full.rows[10],
+            full.rows[11],
             item("Open Folder", Some("tmp"), Command::OpenFolder("/tmp".into()), true)
         );
     }
@@ -164,15 +172,16 @@ mod tests {
         assert_eq!(menu.selected, Some(1), "Copy mờ nên bỏ qua");
         menu.move_selection(1);
         menu.move_selection(1);
-        assert_eq!(menu.selected, Some(4), "bỏ qua dòng kẻ");
+        menu.move_selection(1);
+        assert_eq!(menu.selected, Some(5), "bỏ qua dòng kẻ");
         menu.move_selection(1);
         assert_eq!(menu.selected_row(), Some(&Row::Zoom));
-        menu.selected = Some(8);
+        menu.selected = Some(11);
         menu.move_selection(1);
         assert_eq!(menu.selected, Some(1), "hết thì vòng lên đầu");
         menu.selected = None;
         menu.move_selection(-1);
-        assert_eq!(menu.selected, Some(8), "mũi tên lên lúc chưa chọn: dòng cuối");
+        assert_eq!(menu.selected, Some(11), "mũi tên lên lúc chưa chọn: dòng cuối");
     }
 
     #[test]
