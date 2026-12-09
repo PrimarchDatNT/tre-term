@@ -129,7 +129,11 @@ tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói
 
 macOS: rust và Xcode (không cần bộ Metal của Xcode: GPUI biên dịch shader lúc chạy).
 `packaging/macos/install.sh` dựng bản release và cài **Tre Term.app** vào /Applications (Spotlight,
-Launchpad, Dock), cùng `~/.local/bin/tre-term`. Trên macOS:
+Launchpad, Dock), cùng `~/.local/bin/tre-term`; thêm `--default` để làm terminal mặc định (file
+`.command` / `.tool` và file chạy được mở bằng Tre Term, thay Terminal.app hay Ghostty). Trên macOS:
+
+- Mở thư mục bằng Tre Term (Open With, kéo thả lên icon ở Dock, `open -a "Tre Term" THƯ_MỤC`): cửa sổ mới
+  đứng ở đó. Mở script hay file chạy được: chạy trong shell đăng nhập ở thư mục của nó, xong để lại shell.
 
 - Phím Cmd như Terminal.app: Cmd+C / V chép / dán, Cmd+A chọn hết, Cmd+K xoá màn hình, Cmd+F tìm
   (Cmd+G / Cmd+Shift+G chỗ tiếp), Cmd+= / − / 0 cỡ chữ, Cmd+N / W cửa sổ mới / đóng, Cmd+, thiết lập,

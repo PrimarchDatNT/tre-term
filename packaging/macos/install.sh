@@ -2,7 +2,13 @@
 # macOS: dựng bản release và cài cho người dùng này thành "Tre Term.app" (ở /Applications, hay
 # ~/Applications nếu không ghi được), để Spotlight, Launchpad và Dock có nó, cùng ~/.local/bin/tre-term trỏ
 # vào file chạy trong app (dòng lệnh và app dùng một bản). Icon lấy từ packaging/icons/tre-term-1024.png.
+#
+#   packaging/macos/install.sh            # dựng và cài
+#   packaging/macos/install.sh --default  # rồi đặt làm terminal mặc định: file .command / .tool và file
+#                                         # chạy được mở bằng Tre Term (thay Terminal.app, Ghostty…)
 set -e
+DEFAULT=
+[ "${1:-}" = --default ] && DEFAULT=1
 cd "$(dirname "$0")/../.."
 cargo build --release
 
@@ -40,6 +46,28 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Terminal scripts</string>
+      <key>CFBundleTypeRole</key><string>Shell</string>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>command</string><string>tool</string><string>sh</string><string>zsh</string><string>csh</string><string>pl</string></array>
+      <key>LSItemContentTypes</key>
+      <array><string>com.apple.terminal.shell-script</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Unix executables</string>
+      <key>CFBundleTypeRole</key><string>Shell</string>
+      <key>LSItemContentTypes</key><array><string>public.unix-executable</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folders</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.directory</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF
@@ -50,4 +78,19 @@ touch "$APP"
 
 mkdir -p "$HOME/.local/bin"
 ln -sf "$APP/Contents/MacOS/tre-term" "$HOME/.local/bin/tre-term"
+
+if [ -n "$DEFAULT" ]; then
+  # app mặc định cho script terminal và file chạy được (Launch Services, như "Open With → Change All")
+  SW="$(mktemp -d)/default.swift"
+  cat >"$SW" <<'SWIFT'
+import CoreServices
+import Foundation
+for type in ["com.apple.terminal.shell-script", "public.unix-executable"] {
+    let status = LSSetDefaultRoleHandlerForContentType(type as NSString as CFString, .all, "local.tre-term" as NSString as CFString)
+    print(status == 0 ? "mặc định: \(type) → Tre Term" : "không đặt được \(type): \(status)")
+}
+SWIFT
+  swift "$SW"
+  rm -rf "$(dirname "$SW")"
+fi
 echo "đã cài: $APP, ~/.local/bin/tre-term → file chạy trong app; mở: open -a 'Tre Term'"

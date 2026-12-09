@@ -9,6 +9,8 @@ mod gpu_hint;
 mod input;
 mod keys;
 mod konsole;
+#[cfg(target_os = "macos")]
+mod mac_open;
 mod menu;
 mod mouse;
 mod panel;
@@ -179,7 +181,18 @@ fn main() -> ExitCode {
     };
     let shared = Shared::load();
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    // macOS: thư mục / script Finder giao cho tre-term. Khi chính việc đó khởi động app, Cocoa gửi URL
+    // trước khi app chạy xong khởi động (trước closure của `run`), nên cửa sổ đầu tiên là cửa sổ của URL.
+    #[cfg(target_os = "macos")]
+    let mut opened = {
+        let (tx, rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+        app.on_open_urls(move |urls| {
+            tx.unbounded_send(urls).ok();
+        });
+        rx
+    };
+    app.run(move |cx: &mut App| {
         view::bind_keys(cx);
         input::bind_keys(cx);
         // Tên hiện trên thông báo (chuông, lệnh chạy xong).
@@ -201,6 +214,33 @@ fn main() -> ExitCode {
             }
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        {
+            let mut first = Vec::new();
+            while let Ok(urls) = opened.try_recv() {
+                first.extend(urls);
+            }
+            let launches: Vec<Launch> = first.iter().filter_map(|url| mac_open::launch_for_url(url)).collect();
+            if launches.is_empty() {
+                open_window(config, &launch, cx);
+            }
+            for launch in &launches {
+                open_window(cx.global::<Shared>().config.clone(), launch, cx);
+            }
+            // Lúc app đang chạy: mỗi URL một cửa sổ mới, theo thiết lập hiện tại.
+            cx.spawn(async move |cx| {
+                use futures::StreamExt as _;
+                while let Some(urls) = opened.next().await {
+                    cx.update(|cx| {
+                        for launch in urls.iter().filter_map(|url| mac_open::launch_for_url(url)) {
+                            open_window(cx.global::<Shared>().config.clone(), &launch, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "macos"))]
         open_window(config, &launch, cx);
     });
     ExitCode::SUCCESS
