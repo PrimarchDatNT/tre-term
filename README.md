@@ -86,10 +86,11 @@ src/
   view.rs     Phím tắt, nhấp nháy con trỏ, cỡ chữ, menu chuột phải, thanh tìm kiếm, chuông, thông báo,
               thả file, sáng/tối, tiêu đề cửa sổ.
   gpu_hint.rs Nhớ máy không dùng được Vulkan (GPUI phải chạy OpenGL) để lần mở sau khỏi dò Vulkan.
-packaging/    File .desktop, PKGBUILD cho Arch/CachyOS.
+packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, icon (icons/: các cỡ trong hicolor và bản 1024 px).
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
-tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử.
+tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử. app-icon.py: vẽ
+              icon (ô xanh lá bóng có cửa sổ terminal và dấu >_), ghi vào packaging/icons.
 ```
 
 GPUI, gpui_platform và alacritty_terminal ghim đúng commit Zed 1.31 dùng; `[patch.crates-io]` trong
