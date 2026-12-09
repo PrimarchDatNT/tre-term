@@ -122,6 +122,17 @@ fn open_window(config: Rc<Config>, launch: &Launch, cx: &mut App) {
     }
 }
 
+#[cfg(target_os = "macos")]
+gpui::actions!(tre_term, [Quit]);
+
+/// macOS: thanh menu của app (Quit, Cmd+Q). Không có menu thì Cmd+Q không làm gì.
+#[cfg(target_os = "macos")]
+fn mac_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus([gpui::Menu { name: "Tre Term".into(), items: vec![gpui::MenuItem::action("Quit Tre Term", Quit)], disabled: false }]);
+}
+
 /// Ghi log của GPUI và tre-term ra stderr. Mặc định chỉ lỗi; `RUST_LOG=info` (hay warn, debug) để xem
 /// thêm, ví dụ GPU nào được chọn.
 struct StderrLog(log::LevelFilter);
@@ -180,6 +191,8 @@ fn main() -> ExitCode {
                 window.update(cx, |_, window, _| window.activate_window()).ok();
             }
         });
+        #[cfg(target_os = "macos")]
+        mac_menu(cx);
         let config = shared.config.clone();
         cx.set_global(shared);
         cx.on_window_closed(|cx, _| {

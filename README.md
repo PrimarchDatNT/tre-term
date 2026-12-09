@@ -118,8 +118,7 @@ sách (ký tự vừa một ô, như fontconfig chọn cho Konsole), rồi emoji
 
 ## Dựng
 
-Cần Linux (GPUI không dựng cho macOS ở cấu hình này), rust, pkgconf, libxcb, libxkbcommon(-x11),
-wayland, fontconfig, freetype2.
+Linux: rust, pkgconf, libxcb, libxkbcommon(-x11), wayland, fontconfig, freetype2.
 
 ```sh
 cargo build --release          # lần đầu khoảng 3 phút
@@ -127,6 +126,18 @@ cargo test
 cd packaging/arch && makepkg -si
 tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói về dist/, cài lên MÁY_CÀI
 ```
+
+macOS: rust và Xcode (không cần bộ Metal của Xcode: GPUI biên dịch shader lúc chạy).
+`packaging/macos/install.sh` dựng bản release và cài **Tre Term.app** vào /Applications (Spotlight,
+Launchpad, Dock), cùng `~/.local/bin/tre-term`. Trên macOS:
+
+- Phím Cmd như Terminal.app: Cmd+C / V chép / dán, Cmd+A chọn hết, Cmd+K xoá màn hình, Cmd+F tìm
+  (Cmd+G / Cmd+Shift+G chỗ tiếp), Cmd+= / − / 0 cỡ chữ, Cmd+N / W cửa sổ mới / đóng, Cmd+, thiết lập,
+  Cmd+Q thoát. Ctrl+… vẫn đi vào chương trình trong terminal; các phím Ctrl+Shift+… của Linux vẫn dùng được.
+- Shell là shell của người dùng chạy như shell đăng nhập (`zsh -l`, đọc .zprofile như Terminal.app), LANG
+  đặt UTF-8 khi app mở từ Finder không có. Thư mục shell đang đứng và tên lệnh đang chạy đọc bằng libproc.
+- Không có vùng chọn chính: bấm nút giữa không dán. Không có profile Konsole thì theo Zed
+  (`~/.config/zed/settings.json`), danh sách font trong Settings cần `fc-list` (Homebrew fontconfig).
 
 ## Giấy phép
 

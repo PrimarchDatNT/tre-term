@@ -260,10 +260,13 @@ impl Spawned {
             // tre-term tự tắt việc dò Vulkan cho nó (gpu_hint); shell con thì không.
             env.entry(crate::gpu_hint::DISABLE_VAR.into()).or_default();
         }
+        #[cfg(target_os = "macos")]
+        mac_env(&mut env);
         let shell = launch
             .command
             .clone()
             .or_else(|| config.shell.clone())
+            .or_else(default_shell)
             .map(|(program, args)| tty::Shell::new(program, args));
         let options = tty::Options {
             shell,
@@ -469,8 +472,26 @@ impl Terminal {
     }
 
     /// Thư mục shell đang đứng (đọc /proc), để mở cửa sổ mới hay trình quản lý file ở đó.
+    #[cfg(not(target_os = "macos"))]
     pub fn cwd(&self) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok()
+    }
+
+    /// Thư mục shell đang đứng (macOS: libproc, không có /proc).
+    #[cfg(target_os = "macos")]
+    pub fn cwd(&self) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        // SAFETY: `info` là vùng nhớ đủ `size` byte cho PROC_PIDVNODEPATHINFO.
+        let n = unsafe {
+            libc::proc_pidinfo(self.pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
+        };
+        if n != size {
+            return None;
+        }
+        let path: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|&c| c as u8).take_while(|&b| b != 0).collect();
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(path)))
     }
 
     fn process_event(&mut self, event: AlacEvent, cx: &mut Context<Self>) {
@@ -755,6 +776,8 @@ impl Terminal {
         cx.notify();
     }
 
+    // `cx` chỉ dùng cho vùng chọn chính (Linux).
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(unused_variables))]
     pub fn mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let position = self.relative(e.position);
         let point = grid_point(position, self.content.bounds, self.content.display_offset);
@@ -792,6 +815,8 @@ impl Terminal {
                 self.events
                     .push_back(Internal::SetSelection(Some(Selection::new(kind, point, side))));
             }
+            // Vùng chọn chính (bấm nút giữa để dán) chỉ có trên Linux.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             MouseButton::Middle => {
                 if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
                     self.paste(&text);
@@ -987,7 +1012,47 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// Shell khi thiết lập không chọn: Linux để alacritty tự chọn. macOS: shell của người dùng chạy thẳng như
+/// shell đăng nhập (`-l`, đọc .zprofile như Terminal.app) chứ không qua `/usr/bin/login` như alacritty, để
+/// tiến trình con chính là shell (thư mục đang đứng, lệnh nào đang chạy đọc đúng từ nó).
+#[cfg(not(target_os = "macos"))]
+fn default_shell() -> Option<(String, Vec<String>)> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn default_shell() -> Option<(String, Vec<String>)> {
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(|| {
+        // SAFETY: getpwuid trả về bản ghi tĩnh của hệ thống hay null; đọc xong ngay.
+        unsafe {
+            let pw = libc::getpwuid(libc::getuid());
+            (!pw.is_null() && !(*pw).pw_shell.is_null())
+                .then(|| std::ffi::CStr::from_ptr((*pw).pw_shell).to_string_lossy().into_owned())
+        }
+    });
+    Some((shell.unwrap_or_else(|| "/bin/zsh".into()), vec!["-l".into()]))
+}
+
+/// macOS: app mở từ Finder / Dock không có biến ngôn ngữ, shell sẽ coi chữ là ASCII (tiếng Việt vỡ):
+/// đặt LANG UTF-8 như Terminal.app khi chưa có biến nào.
+#[cfg(target_os = "macos")]
+fn mac_env(env: &mut std::collections::HashMap<String, String>) {
+    if ["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|v| std::env::var_os(v).is_none() && !env.contains_key(*v)) {
+        env.insert("LANG".into(), "en_US.UTF-8".into());
+    }
+}
+
+/// Tên lệnh của nhóm tiến trình `pgid` (macOS: libproc), để hiện trong thông báo.
+#[cfg(target_os = "macos")]
+fn command_of(pgid: i32) -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: proc_name ghi tối đa `buf.len()` byte vào `buf`.
+    let n = unsafe { libc::proc_name(pgid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    shorten(&String::from_utf8_lossy(&buf[..n.max(0) as usize]), 60)
+}
+
 /// Lệnh của nhóm tiến trình `pgid` (đọc /proc), rút gọn để hiện trong thông báo.
+#[cfg(not(target_os = "macos"))]
 fn command_of(pgid: i32) -> String {
     let cmdline = std::fs::read(format!("/proc/{pgid}/cmdline")).unwrap_or_default();
     let mut args = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned());
@@ -1005,11 +1070,16 @@ fn shorten(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars - 1).collect::<String>() + "…"
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn write_primary(term: &Term<Listener>, cx: &mut Context<Terminal>) {
     if let Some(text) = term.selection_to_string() {
         cx.write_to_primary(ClipboardItem::new_string(text));
     }
 }
+
+/// macOS không có vùng chọn chính.
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn write_primary(_term: &Term<Listener>, _cx: &mut Context<Terminal>) {}
 
 fn make_content(term: &Term<Listener>, bounds: TermBounds) -> Content {
     let content = term.renderable_content();

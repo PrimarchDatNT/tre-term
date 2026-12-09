@@ -67,6 +67,21 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", Copy, c),
         KeyBinding::new("ctrl-insert", Copy, c),
     ]);
+    // macOS: Cmd chép / dán / chọn hết, Cmd+←/→ đầu / cuối dòng, Option+←/→ theo từ.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-v", Paste, c),
+        KeyBinding::new("cmd-x", Cut, c),
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-left", Home, c),
+        KeyBinding::new("cmd-right", End, c),
+        KeyBinding::new("cmd-shift-left", SelectHome, c),
+        KeyBinding::new("cmd-shift-right", SelectEnd, c),
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+    ]);
 }
 
 pub enum InputEvent {

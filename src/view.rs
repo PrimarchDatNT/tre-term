@@ -112,6 +112,24 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseSearch, Some(SEARCH_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(SETTINGS_CONTEXT)),
     ]);
+    // macOS: phím Cmd như Terminal.app (Ctrl để dành cho chương trình chạy trong terminal).
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-v", Paste, c),
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-k", Clear, c),
+        KeyBinding::new("cmd-=", IncreaseFontSize, c),
+        KeyBinding::new("cmd-+", IncreaseFontSize, c),
+        KeyBinding::new("cmd--", DecreaseFontSize, c),
+        KeyBinding::new("cmd-0", ResetFontSize, c),
+        KeyBinding::new("cmd-n", NewWindow, c),
+        KeyBinding::new("cmd-w", CloseWindow, c),
+        KeyBinding::new("cmd-f", Find, c),
+        KeyBinding::new("cmd-,", OpenSettings, c),
+        KeyBinding::new("cmd-g", SearchUp, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("cmd-shift-g", SearchDown, Some(SEARCH_CONTEXT)),
+    ]);
 }
 
 /// Thanh tìm kiếm đang mở.
