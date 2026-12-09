@@ -213,6 +213,7 @@ pub fn render(
     );
 
     let copy_on_select = config.copy_on_select;
+    let option_as_meta = config.option_as_meta;
     let visual_bell = config.visual_bell;
     let bell_notify = config.bell_notify;
     let notify_done = config.notify_done;
@@ -269,6 +270,16 @@ pub fn render(
             copy_on_select,
             cx.listener(move |_, _, _, cx| change(cx, |s| s.copy_on_select = Some(!copy_on_select))),
         ))
+        // macOS: Option như Alt (Linux thì Alt luôn là Alt, không cần dòng này).
+        .when(cfg!(target_os = "macos"), |body| {
+            body.child(section(c, "Keyboard")).child(toggle_row(
+                "option-as-meta",
+                c,
+                "Use Option as Alt (Option+C sends Alt+C, not \"ç\")",
+                option_as_meta,
+                cx.listener(move |_, _, _, cx| change(cx, |s| s.option_as_meta = Some(!option_as_meta))),
+            ))
+        })
         .child(section(c, "Bell & notifications"))
         .child(toggle_row(
             "visual-bell",

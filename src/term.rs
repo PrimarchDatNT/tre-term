@@ -224,6 +224,7 @@ pub struct Terminal {
     scroll_px: Pixels,
     copy_on_select: bool,
     keep_selection_on_copy: bool,
+    option_as_meta: bool,
     scroll_multiplier: f32,
     /// Tiến trình chạy trong PTY (shell, hay lệnh của -e).
     pid: u32,
@@ -353,6 +354,7 @@ impl Terminal {
             scroll_px: px(0.),
             copy_on_select: config.copy_on_select,
             keep_selection_on_copy: config.keep_selection_on_copy,
+            option_as_meta: config.option_as_meta,
             scroll_multiplier: config.scroll_multiplier,
             pid,
             master,
@@ -367,6 +369,7 @@ impl Terminal {
     pub fn apply_config(&mut self, config: &Config) {
         self.copy_on_select = config.copy_on_select;
         self.keep_selection_on_copy = config.keep_selection_on_copy;
+        self.option_as_meta = config.option_as_meta;
         self.scroll_multiplier = config.scroll_multiplier;
         self.events.push_back(Internal::Options(Box::new(term_config(config))));
     }
@@ -549,7 +552,7 @@ impl Terminal {
     }
 
     pub fn try_keystroke(&mut self, keystroke: &Keystroke) -> bool {
-        match to_esc_str(keystroke, self.content.mode, false) {
+        match to_esc_str(keystroke, self.content.mode, self.option_as_meta) {
             Some(Cow::Borrowed(s)) => {
                 self.input(s.as_bytes());
                 true

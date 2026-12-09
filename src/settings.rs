@@ -24,6 +24,7 @@ pub struct Settings {
     pub cursor_blink: Option<Blink>,
     pub scrollback: Option<usize>,
     pub copy_on_select: Option<bool>,
+    pub option_as_meta: Option<bool>,
     pub visual_bell: Option<bool>,
     pub bell_notify: Option<bool>,
     pub notify_done: Option<bool>,
@@ -90,6 +91,7 @@ impl Settings {
             },
             scrollback: v["scrollback"].as_u64().map(|n| (n as usize).clamp(100, SCROLLBACK_MAX)),
             copy_on_select: flag("copy_on_select"),
+            option_as_meta: flag("option_as_meta"),
             visual_bell: flag("visual_bell"),
             bell_notify: flag("bell_notify"),
             notify_done: flag("notify_done"),
@@ -113,6 +115,7 @@ impl Settings {
         put("cursor_blink", self.cursor_blink.map(|b| Value::from(blink_name(b))));
         put("scrollback", self.scrollback.map(|n| Value::from(n as u64)));
         put("copy_on_select", self.copy_on_select.map(Value::from));
+        put("option_as_meta", self.option_as_meta.map(Value::from));
         put("visual_bell", self.visual_bell.map(Value::from));
         put("bell_notify", self.bell_notify.map(Value::from));
         put("notify_done", self.notify_done.map(Value::from));
@@ -168,6 +171,9 @@ impl Settings {
         }
         if let Some(on) = self.copy_on_select {
             c.copy_on_select = on;
+        }
+        if let Some(on) = self.option_as_meta {
+            c.option_as_meta = on;
         }
         if let Some(on) = self.visual_bell {
             c.visual_bell = on;

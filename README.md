@@ -134,6 +134,8 @@ Launchpad, Dock), cùng `~/.local/bin/tre-term`. Trên macOS:
 - Phím Cmd như Terminal.app: Cmd+C / V chép / dán, Cmd+A chọn hết, Cmd+K xoá màn hình, Cmd+F tìm
   (Cmd+G / Cmd+Shift+G chỗ tiếp), Cmd+= / − / 0 cỡ chữ, Cmd+N / W cửa sổ mới / đóng, Cmd+, thiết lập,
   Cmd+Q thoát. Ctrl+… vẫn đi vào chương trình trong terminal; các phím Ctrl+Shift+… của Linux vẫn dùng được.
+- Option là Alt như trên Linux (Option+C gửi Alt+C cho fzf, Option+B/F nhảy từ…), không gõ ra "ç". Tắt ở
+  Settings → Keyboard, hay `"option_as_meta": false` (cũng đọc `terminal.option_as_meta` của Zed).
 - Shell là shell của người dùng chạy như shell đăng nhập (`zsh -l`, đọc .zprofile như Terminal.app), LANG
   đặt UTF-8 khi app mở từ Finder không có. Thư mục shell đang đứng và tên lệnh đang chạy đọc bằng libproc.
 - Không có vùng chọn chính: bấm nút giữa không dán. Không có profile Konsole thì theo Zed

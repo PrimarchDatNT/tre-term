@@ -57,6 +57,9 @@ pub struct Config {
     pub alternate_scroll: bool,
     pub copy_on_select: bool,
     pub keep_selection_on_copy: bool,
+    /// macOS: Option là Alt (Meta) của terminal, Option+chữ gửi ESC + chữ như Alt trên Linux, thay vì
+    /// ký tự Option gõ ra (Option+C = "ç"). Linux không dùng (Alt luôn là Alt).
+    pub option_as_meta: bool,
     pub scroll_history: usize,
     pub scroll_multiplier: f32,
     pub rounded_selection: bool,
@@ -222,6 +225,8 @@ impl Config {
             alternate_scroll: t["alternate_scroll"].as_str() != Some("off"),
             copy_on_select: t["copy_on_select"].as_bool().unwrap_or(false),
             keep_selection_on_copy: t["keep_selection_on_copy"].as_bool().unwrap_or(true),
+            // Zed mặc định tắt; tre-term mặc định bật cho giống Alt trên desktop Linux.
+            option_as_meta: t["option_as_meta"].as_bool().unwrap_or(true),
             scroll_history: t["max_scroll_history_lines"]
                 .as_u64()
                 .map_or(10_000, |n| (n as usize).min(100_000)),
