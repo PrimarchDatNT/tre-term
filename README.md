@@ -90,7 +90,7 @@ packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, icon (icons/: các cỡ 
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
 tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử. app-icon.py: vẽ
-              icon (ô xanh lá bóng có cửa sổ terminal và dấu >_), ghi vào packaging/icons.
+              icon (ô xanh lá, tấm card cửa sổ terminal, badge >_) bằng SVG + rsvg-convert, ghi vào packaging/icons.
 ```
 
 GPUI, gpui_platform và alacritty_terminal ghim đúng commit Zed 1.31 dùng; `[patch.crates-io]` trong
