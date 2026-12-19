@@ -1,7 +1,7 @@
 [package]
 name = "tre-term"
 description = "Terminal của TRE: lõi alacritty_terminal và bộ giao diện GPUI của Zed 1.31"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 # Có mã chép theo terminal của Zed (GPL-3.0).
 license = "GPL-3.0-or-later"
@@ -24,6 +24,10 @@ libc = "0.2"
 # Ô nhập chữ (thanh tìm kiếm): đi theo cụm ký tự, như ví dụ input của GPUI.
 unicode-segmentation = "1"
 
+[dev-dependencies]
+# tests/hinting.rs: tô glyph bằng swash (bản vendor) như GPUI trên Linux.
+swash = "0.2"
+
 # macOS: font-kit (không có thì GPUI trên macOS không vẽ chữ nào, chỉ báo một dòng log mức warn) và
 # runtime_shaders để GPUI biên dịch shader Metal lúc chạy (dựng không cần bộ Metal của Xcode); wayland / x11
 # ở trên không có tác dụng trên macOS.
@@ -44,6 +48,10 @@ fontdb = { path = "vendor/fontdb" }
 # khoảng độ đậm fontdb vá lấy từ fontconfig (vendor/cosmic-text/src/font/system.rs); font dự phòng lấy bản
 # gần độ đậm nhất, font đơn cách trước (src/font/fallback/). MIT hoặc Apache-2.0.
 cosmic-text = { path = "vendor/cosmic-text" }
+# swash 0.2.10 (GPUI và cosmic-text dùng để tô glyph) sửa một chỗ: hinting dọc cho mọi font, như
+# `hintslight` của FreeType (vendor/swash/src/scale/hinting_cache.rs). Bản gốc để font chỉ có `prep`
+# rỗng (RobotoMono Nerd Font, Google Sans) không được nắn nét. MIT hoặc Apache-2.0.
+swash = { path = "vendor/swash" }
 
 [profile.release]
 debug = "line-tables-only"

@@ -4644,8 +4644,6 @@ dependencies = [
 [[package]]
 name = "swash"
 version = "0.2.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
  "skrifa 0.44.0",
  "yazi",
@@ -5021,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "tre-term"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "alacritty_terminal",
  "futures",
@@ -5030,6 +5028,7 @@ dependencies = [
  "libc",
  "log",
  "serde_json_lenient",
+ "swash",
  "unicode-segmentation",
 ]
 
