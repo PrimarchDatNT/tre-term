@@ -89,6 +89,7 @@ src/
 packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, icon (icons/: các cỡ trong hicolor và bản 1024 px).
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
+vendor/swash  swash 0.2.10 (GPUI dùng để tô glyph) sửa một chỗ, xem dưới.
 tools/        remote-build.sh: dựng gói trên máy khác trong mạng rồi cài lên máy thử. app-icon.py: vẽ
               icon (ô xanh lá, tấm card cửa sổ terminal, badge >_) bằng SVG + rsvg-convert, ghi vào packaging/icons.
 ```
@@ -115,6 +116,12 @@ font dự phòng có đúng độ đậm đang dùng, mà DejaVu Sans Mono, Noto
 nên ký tự font chính thiếu (✔ của prompt tide…) rơi xuống vòng cuối, nơi font emoji xếp đầu, và thành emoji
 xám không theo màu chữ. Bản vá lấy bản gần độ đậm nhất của font dự phòng, và xếp font đơn cách lên đầu danh
 sách (ký tự vừa một ô, như fontconfig chọn cho Konsole), rồi emoji màu, ký hiệu, font thường.
+
+`vendor/swash` (`src/scale/hinting_cache.rs`): swash gốc chọn bộ chạy lệnh nắn nét TrueType cho mọi font có
+bảng `prep`, kể cả font chỉ có `prep` 7 byte của `gftools fix-unhinted` (RobotoMono Nerd Font, Google Sans),
+nên chữ ra như không nắn nét. Bản vá dùng bộ tự nắn nét của skrifa, chỉ theo chiều dọc như `hintslight`
+(0.6.0). Font "tricky" cần chính lệnh của nó mới vẽ đúng (MingLiU, DFKai-SB…) giữ cách của swash gốc, và
+mỗi font chỉ tính một lần (0.6.1).
 
 ## Dựng
 
@@ -151,4 +158,5 @@ GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím và chuột chép theo term
 theo `examples/input.rs` của GPUI (Apache-2.0, dùng được trong GPL-3.0). Màu theme One Dark /
 One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`). `vendor/fontdb` giữ giấy phép MIT của
 fontdb (`vendor/fontdb/LICENSE`), `vendor/cosmic-text` giấy phép MIT hoặc Apache-2.0 của cosmic-text
-(`vendor/cosmic-text/LICENSE-MIT`, `LICENSE-APACHE`).
+(`vendor/cosmic-text/LICENSE-MIT`, `LICENSE-APACHE`), `vendor/swash` giấy phép MIT hoặc Apache-2.0 của
+swash (`vendor/swash/LICENSE-MIT`, `LICENSE-APACHE`).

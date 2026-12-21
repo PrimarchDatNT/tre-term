@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 use skrifa::{
     instance::{NormalizedCoord, Size},
     outline::{
-        Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlineGlyphFormat,
-        SmoothMode, Target,
+        Engine, GlyphStyles, HintingInstance, HintingMode, HintingOptions, LcdLayout,
+        OutlineGlyphCollection, OutlineGlyphFormat, SmoothMode, Target,
     },
 };
 
@@ -20,8 +20,8 @@ pub(crate) struct HintingKey<'a> {
 }
 
 impl<'a> HintingKey<'a> {
-    fn new_instance(&self) -> Option<HintingInstance> {
-        HintingInstance::new(self.outlines, self.size, self.coords, HINTING_OPTIONS).ok()
+    fn new_instance(&self, options: HintingOptions) -> Option<HintingInstance> {
+        HintingInstance::new(self.outlines, self.size, self.coords, options).ok()
     }
 }
 
@@ -31,14 +31,63 @@ impl<'a> HintingKey<'a> {
 /// nắn nét nào mà chỉ có `prep` 7 byte của `gftools fix-unhinted` (RobotoMono Nerd Font, Google Sans):
 /// bộ chạy lệnh không có gì để chạy nên chữ ra như không nắn nét, nét ngang mờ hai điểm ảnh. Bộ tự
 /// nắn nét chỉ dời điểm theo chiều dọc nên khoảng cách chữ và vị trí lẻ của GPUI giữ nguyên.
-const HINTING_OPTIONS: HintingOptions = HintingOptions {
-    engine: Engine::Auto(None),
-    target: Target::Smooth {
-        mode: SmoothMode::Light,
-        symmetric_rendering: true,
-        preserve_linear_metrics: true,
-    },
+const LIGHT_TARGET: Target = Target::Smooth {
+    mode: SmoothMode::Light,
+    symmetric_rendering: true,
+    preserve_linear_metrics: true,
 };
+
+/// Số font tối đa giữ `FontInfo`. Tính lại một font là việc cỡ 0,1 đến 0,3 ms (đo trên RobotoMono
+/// Nerd Font và Noto Sans/Serif CJK), nên giữ ít cũng đủ.
+const MAX_CACHED_FONTS: usize = 16;
+
+/// Thứ tính một lần cho mỗi font (không đổi theo cỡ chữ hay toạ độ biến thiên).
+struct FontInfo {
+    id: [u64; 2],
+    /// Font "tricky" (MingLiU, PMingLiU, DFKai-SB…, FT_FACE_FLAG_TRICKY): nét vẽ chỉ đúng khi chạy lệnh
+    /// TrueType. `require_interpreter()` chậm (đọc bảng name, có thể tính checksum) nên phải nhớ.
+    tricky: bool,
+    /// Kiểu nét của từng glyph cho bộ tự nắn nét (duyệt cmap và GSUB cả font); `None` với font tricky.
+    styles: Option<GlyphStyles>,
+    serial: u64,
+}
+
+/// Chọn bộ nắn nét. Font tricky giữ đúng kiểu của swash gốc (`HintingMode::Smooth` kiểu LCD ngang,
+/// tức `Engine::AutoFallback`, chọn bộ chạy lệnh cho chúng) để glyph không vỡ; font khác dùng bộ tự
+/// nắn nét kiểu Light với `styles` đã tính sẵn để skrifa khỏi dựng lại cho mỗi instance.
+fn options_for(tricky: bool, styles: Option<GlyphStyles>) -> HintingOptions {
+    if tricky {
+        HintingMode::Smooth { lcd_subpixel: Some(LcdLayout::Horizontal), preserve_linear_metrics: true }
+            .into()
+    } else {
+        HintingOptions { engine: Engine::Auto(styles), target: LIGHT_TARGET }
+    }
+}
+
+/// Tìm `FontInfo` của font `id`; chưa có thì gọi `compute` (đúng một lần) rồi nhớ, đầy thì bỏ mục
+/// dùng lâu nhất. Trả về chỉ số mục.
+fn find_font_info(
+    infos: &mut Vec<FontInfo>,
+    serial: &mut u64,
+    id: [u64; 2],
+    compute: impl FnOnce() -> (bool, Option<GlyphStyles>),
+) -> usize {
+    *serial += 1;
+    if let Some(ix) = infos.iter().position(|i| i.id == id) {
+        infos[ix].serial = *serial;
+        return ix;
+    }
+    let (tricky, styles) = compute();
+    let info = FontInfo { id, tricky, styles, serial: *serial };
+    if infos.len() < MAX_CACHED_FONTS {
+        infos.push(info);
+        infos.len() - 1
+    } else {
+        let ix = (0..infos.len()).min_by_key(|&i| infos[i].serial).unwrap_or(0);
+        infos[ix] = info;
+        ix
+    }
+}
 
 #[derive(Default)]
 pub(super) struct HintingCache {
@@ -48,6 +97,8 @@ pub(super) struct HintingCache {
     cff_entries: Vec<HintingEntry>,
     other_entries: Vec<HintingEntry>,
     serial: u64,
+    fonts: Vec<FontInfo>,
+    font_serial: u64,
 }
 
 impl HintingCache {
@@ -58,7 +109,16 @@ impl HintingCache {
             #[allow(unreachable_patterns)]
             _ => &mut self.other_entries,
         };
-        let (entry_ix, is_current) = find_hinting_entry(entries, key)?;
+        let font_ix = find_font_info(&mut self.fonts, &mut self.font_serial, key.id, || {
+            if key.outlines.require_interpreter() {
+                (true, None)
+            } else {
+                (false, Some(GlyphStyles::new(key.outlines)))
+            }
+        });
+        let font = &self.fonts[font_ix];
+        let options = options_for(font.tricky, font.styles.clone());
+        let (entry_ix, is_current) = find_hinting_entry(entries, key, &options)?;
         let entry = entries.get_mut(entry_ix)?;
         self.serial += 1;
         entry.serial = self.serial;
@@ -69,7 +129,7 @@ impl HintingCache {
             entry.coords.extend_from_slice(key.coords);
             entry
                 .instance
-                .reconfigure(key.outlines, key.size, key.coords, HINTING_OPTIONS)
+                .reconfigure(key.outlines, key.size, key.coords, options)
                 .ok()?;
         }
         Some(&entry.instance)
@@ -84,7 +144,11 @@ struct HintingEntry {
     serial: u64,
 }
 
-fn find_hinting_entry(entries: &mut Vec<HintingEntry>, key: &HintingKey) -> Option<(usize, bool)> {
+fn find_hinting_entry(
+    entries: &mut Vec<HintingEntry>,
+    key: &HintingKey,
+    options: &HintingOptions,
+) -> Option<(usize, bool)> {
     let mut found_serial = u64::MAX;
     let mut found_index = 0;
     for (ix, entry) in entries.iter().enumerate() {
@@ -97,7 +161,7 @@ fn find_hinting_entry(entries: &mut Vec<HintingEntry>, key: &HintingKey) -> Opti
         }
     }
     if entries.len() < MAX_CACHED_HINT_INSTANCES {
-        let instance = key.new_instance()?;
+        let instance = key.new_instance(options.clone())?;
         let ix = entries.len();
         entries.push(HintingEntry {
             id: key.id,
@@ -109,5 +173,47 @@ fn find_hinting_entry(entries: &mut Vec<HintingEntry>, key: &HintingKey) -> Opti
         Some((ix, true))
     } else {
         Some((found_index, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tricky_font_keeps_original_swash_options() {
+        let o = options_for(true, None);
+        assert!(matches!(o.engine, Engine::AutoFallback));
+        assert_eq!(
+            o.target,
+            Target::Smooth { mode: SmoothMode::Lcd, symmetric_rendering: true, preserve_linear_metrics: true }
+        );
+    }
+
+    #[test]
+    fn normal_font_uses_light_autohinter() {
+        let o = options_for(false, None);
+        assert!(matches!(o.engine, Engine::Auto(_)));
+        assert_eq!(o.target, LIGHT_TARGET);
+    }
+
+    #[test]
+    fn font_info_is_computed_once_per_font() {
+        let (mut infos, mut serial, mut calls) = (Vec::new(), 0, 0);
+        for _ in 0..3 {
+            for id in [[1, 0], [2, 0]] {
+                let ix = find_font_info(&mut infos, &mut serial, id, || {
+                    calls += 1;
+                    (id[0] == 2, None)
+                });
+                assert_eq!((infos[ix].id, infos[ix].tricky), (id, id[0] == 2));
+            }
+        }
+        assert_eq!(calls, 2);
+        // đầy thì bỏ mục dùng lâu nhất, không phình vô hạn.
+        for n in 10..10 + MAX_CACHED_FONTS as u64 {
+            find_font_info(&mut infos, &mut serial, [n, 0], || (false, None));
+        }
+        assert_eq!(infos.len(), MAX_CACHED_FONTS);
     }
 }
