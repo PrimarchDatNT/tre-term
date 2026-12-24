@@ -39,6 +39,8 @@ use gpui::{
 use crate::{
     config::{Config, Palette},
     keys::to_esc_str,
+    links::{self, Link},
+    marks::{SharedLog, TapPty, foreground, last_child},
     mouse::{
         alt_scroll, grid_point, grid_point_and_side, mouse_button_report, mouse_moved_report,
         scroll_report,
@@ -51,6 +53,8 @@ const SELECTION_DRAG_THRESHOLD: f32 = 2.0;
 pub const SEARCH_COUNT_LIMIT: usize = 1000;
 /// Nhấn Enter rồi chừng này mới xem lệnh đã chạy chưa (lệnh không in gì thì không có dịp nào khác).
 const ENTER_CHECK_DELAY: Duration = Duration::from_millis(400);
+/// Lệnh xong rồi chừng này mới lấy mã thoát: shell lấy lại terminal trước, in dấu xong lệnh sau (fish: vài ms).
+const EXIT_CODE_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone)]
 pub struct Listener(UnboundedSender<AlacEvent>);
@@ -134,6 +138,9 @@ pub struct Content {
     /// Đang tìm kiếm: các chỗ khớp trên màn hình; chỗ đang đứng là vùng chọn.
     pub search_active: bool,
     pub search_matches: Vec<Match>,
+    /// Phần ngoài màn hình của dòng chữ bị xuống dòng tự động ở mép trên và mép dưới, để tìm link.
+    pub above: Vec<char>,
+    pub below: Vec<char>,
 }
 
 impl Default for Content {
@@ -151,6 +158,8 @@ impl Default for Content {
             bottom_row_occupied: false,
             search_active: false,
             search_matches: Vec::new(),
+            above: Vec::new(),
+            below: Vec::new(),
         }
     }
 }
@@ -159,8 +168,9 @@ pub enum TermEvent {
     TitleChanged,
     Bell,
     BlinkChanged(bool),
-    /// Lệnh chạy ở tiền cảnh đã xong, shell lấy lại terminal.
-    CommandDone { command: String, elapsed: Duration },
+    /// Lệnh chạy ở tiền cảnh đã xong, shell lấy lại terminal. `exit` là mã thoát nếu biết chắc, khi đó
+    /// `command` là cả dòng lệnh đã gõ.
+    CommandDone { command: String, elapsed: Duration, exit: Option<u32> },
     /// Kết quả tìm kiếm đổi (số chỗ khớp, chỗ đang đứng).
     SearchUpdated,
     Exited,
@@ -189,6 +199,13 @@ struct Running {
     pgid: i32,
     command: String,
     since: Instant,
+}
+
+/// Lệnh vừa xong, đang chờ dấu của shell để biết mã thoát.
+struct Finished {
+    pgid: i32,
+    command: String,
+    elapsed: Duration,
 }
 
 enum Internal {
@@ -231,6 +248,8 @@ pub struct Terminal {
     /// Bản sao đầu PTY để hỏi nhóm tiến trình đang ở tiền cảnh (tcgetpgrp), như Konsole.
     master: Option<File>,
     running: Option<Running>,
+    finished: Option<Finished>,
+    command_log: SharedLog,
     last_enter: Option<Instant>,
     search: Option<Search>,
     pub search_status: SearchStatus,
@@ -245,6 +264,7 @@ pub struct Spawned {
     rx: futures::channel::mpsc::UnboundedReceiver<AlacEvent>,
     pid: u32,
     master: Option<File>,
+    command_log: SharedLog,
 }
 
 impl Spawned {
@@ -287,10 +307,12 @@ impl Spawned {
         let pty = tty::new(&options, bounds.window_size(), 0)?;
         let pid = pty.child().id();
         let master = pty.file().try_clone().ok();
+        let command_log = SharedLog::default();
+        let pty = TapPty::new(pty, command_log.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
-        Ok(Spawned { term, notifier, rx, pid, master })
+        Ok(Spawned { term, notifier, rx, pid, master, command_log })
     }
 }
 
@@ -314,7 +336,7 @@ fn term_config(config: &Config) -> TermConfig {
 
 impl Terminal {
     pub fn new(spawned: Spawned, config: &Config, palette: Palette, cx: &mut Context<Self>) -> Self {
-        let Spawned { term, notifier, mut rx, pid, master } = spawned;
+        let Spawned { term, notifier, mut rx, pid, master, command_log } = spawned;
         // Gom các sự kiện tới cùng lúc (Zed cũng gom như vậy) rồi xử lý trên luồng giao diện.
         cx.spawn(async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -359,6 +381,8 @@ impl Terminal {
             pid,
             master,
             running: None,
+            finished: None,
+            command_log,
             last_enter: None,
             search: None,
             search_status: SearchStatus::default(),
@@ -374,12 +398,9 @@ impl Terminal {
         self.events.push_back(Internal::Options(Box::new(term_config(config))));
     }
 
-    /// Nhóm tiến trình đang ở tiền cảnh của PTY.
-    fn foreground(&self) -> Option<i32> {
-        let fd = self.master.as_ref()?.as_raw_fd();
-        // SAFETY: tcgetpgrp chỉ đọc trạng thái của fd đang mở (bản dup của đầu PTY do ta giữ).
-        let pgid = unsafe { libc::tcgetpgrp(fd) };
-        (pgid > 0).then_some(pgid)
+    /// Đang ở ô mật khẩu: chữ gõ vào không được hiện ra màn hình.
+    pub fn at_password_prompt(&self) -> bool {
+        self.master.as_ref().is_some_and(password_prompt)
     }
 
     /// Xem lệnh ở tiền cảnh vừa bắt đầu hay vừa xong. Gọi sau mỗi đợt chữ từ PTY (lệnh xong thì shell
@@ -388,26 +409,63 @@ impl Terminal {
         if self.exited {
             return;
         }
-        let busy = self.foreground().filter(|&pgid| pgid != self.pid as i32);
+        let busy = self.master.as_ref().and_then(foreground).filter(|&pgid| pgid != self.pid as i32);
         match (self.running.as_mut(), busy) {
             (Some(running), Some(pgid)) => {
                 // `lệnh1; lệnh2`: tính cả chuỗi là một lần chạy, tên theo lệnh sau cùng.
                 if running.pgid != pgid {
                     running.pgid = pgid;
                     running.command = command_of(pgid);
+                    self.command_log.lock().started();
                 }
             }
             (None, Some(pgid)) => {
+                // Lệnh trước vừa xong thì lệnh này (gõ sẵn) đã chạy: báo lệnh trước đã, rồi mới quên mã thoát của nó.
+                self.report_finished(cx);
+                self.command_log.lock().started();
                 let since = self.last_enter.filter(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or_else(Instant::now);
                 self.running = Some(Running { pgid, command: command_of(pgid), since });
             }
             (Some(_), None) => {
-                if let Some(done) = self.running.take() {
-                    cx.emit(TermEvent::CommandDone { command: done.command, elapsed: done.since.elapsed() });
+                self.stop_running();
+                if !self.command_log.lock().trusted() {
+                    return self.report_finished(cx);
                 }
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(EXIT_CODE_DELAY).await;
+                    this.update(cx, |this, cx| {
+                        // Dòng gõ sẵn đã chạy mà chưa in gì thì chỉ lúc này mới thấy nó.
+                        this.check_foreground(cx);
+                        this.report_finished(cx);
+                    })
+                    .ok();
+                })
+                .detach();
             }
             (None, None) => {}
         }
+    }
+
+    /// Lệnh ở tiền cảnh không còn ở đó nữa: chờ báo.
+    fn stop_running(&mut self) {
+        if let Some(Running { pgid, command, since }) = self.running.take() {
+            self.finished = Some(Finished { pgid, command, elapsed: since.elapsed() });
+        }
+    }
+
+    fn report_finished(&mut self, cx: &mut Context<Self>) {
+        let Some(Finished { pgid, command, elapsed }) = self.finished.take() else { return };
+        let known = self.command_log.lock().take();
+        // Còn tiến trình nào của nó thì lệnh mới dừng (Ctrl+Z) chứ chưa xong; mã fish báo lúc này là của lệnh
+        // trước nó.
+        let (command, exit) = match known.filter(|_| !group_exists(pgid)) {
+            // Mã là của cả dòng lệnh đã gõ, nên tên cũng phải là cả dòng.
+            Some((line, code)) => {
+                (shorten(&line.split_whitespace().collect::<Vec<_>>().join(" "), 60), Some(code))
+            }
+            None => (command, None),
+        };
+        cx.emit(TermEvent::CommandDone { command, elapsed, exit });
     }
 
     /// Vừa nhấn Enter: lệnh không in gì lúc bắt đầu (sleep, cp lâu…) thì phải tự xem lại một lần.
@@ -529,13 +587,17 @@ impl Terminal {
                 cx.emit(TermEvent::BlinkChanged(blinking));
             }
             AlacEvent::Bell => cx.emit(TermEvent::Bell),
-            AlacEvent::Exit | AlacEvent::ChildExit(_) => {
+            AlacEvent::Exit => {
                 if !self.exited {
                     self.exited = true;
+                    // `cargo build; exit`: cửa sổ sắp đóng nên báo ngay, không chờ được mã thoát nữa.
+                    self.stop_running();
+                    self.report_finished(cx);
                     cx.emit(TermEvent::Exited);
                 }
             }
-            AlacEvent::MouseCursorDirty => {}
+            // `Exit` tới ngay sau, khi đã đọc hết những gì shell in ra (kể cả dấu mã thoát cuối cùng).
+            AlacEvent::ChildExit(_) | AlacEvent::MouseCursorDirty => {}
             AlacEvent::Wakeup => cx.notify(),
         }
     }
@@ -546,6 +608,13 @@ impl Terminal {
 
     /// Chữ người dùng gõ: kéo về cuối và bỏ vùng chọn rồi mới gửi, như Zed.
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        let input: Cow<'static, [u8]> = input.into();
+        let enters = input.iter().filter(|b| matches!(b, b'\r' | b'\n')).count();
+        if enters > 0 {
+            let shell = self.pid as i32;
+            let shell_in_front = self.master.as_ref().and_then(foreground) == Some(shell);
+            self.command_log.lock().entered(enters, shell_in_front, || last_child(shell));
+        }
         self.events.push_back(Internal::Scroll(Scroll::Bottom));
         self.events.push_back(Internal::SetSelection(None));
         self.write_to_pty(input);
@@ -635,16 +704,20 @@ impl Terminal {
         true
     }
 
-    /// Link dưới con trỏ: link OSC 8 của ô đó, hoặc (khi `any_url`) chữ trông như URL.
-    pub fn link_at(&self, position: GpuiPoint<Pixels>, any_url: bool) -> Option<String> {
+    /// Link dưới con trỏ: link OSC 8 của ô đó, hoặc (khi `any`) chữ trông như URL hay đường dẫn tới một file
+    /// có thật. Hỏi hệ thống file nên chỉ gọi khi bấm chuột, đừng gọi mỗi lần vẽ hay mỗi lần chuột nhích.
+    pub fn link_at(&self, position: GpuiPoint<Pixels>, any: bool) -> Option<Link> {
         let point = grid_point(self.relative(position), self.content.bounds, self.content.display_offset);
-        self.content
-            .cells
-            .iter()
-            .find(|c| c.point == point)
-            .and_then(|c| c.cell.hyperlink())
-            .map(|link| link.uri().to_string())
-            .or_else(|| any_url.then(|| url_at(&self.content.cells, point)).flatten())
+        let osc8 = self.content.cells.iter().find(|c| c.point == point).and_then(|c| c.cell.hyperlink());
+        if let Some(link) = osc8 {
+            return Some(Link::Url(link.uri().to_string()));
+        }
+        if !any {
+            return None;
+        }
+        let (text, at) = links::line_at(&self.content, point)?;
+        let (cwd, home) = (self.cwd(), std::env::var_os("HOME").map(PathBuf::from));
+        links::link_in(&text, at, |path| links::existing_file(path, cwd.as_deref(), home.as_deref()))
     }
 
     pub fn select_all(&mut self) {
@@ -843,9 +916,9 @@ impl Terminal {
                 self.copy(Some(true));
             }
             if e.button == MouseButton::Left && !self.selecting {
-                // Bấm (không kéo) lên link OSC 8 thì mở như Zed; Ctrl+bấm lên chữ trông như URL cũng mở.
-                if let Some(url) = self.link_at(e.position, e.modifiers.control) {
-                    cx.open_url(&url);
+                // Bấm (không kéo) lên link OSC 8 thì mở như Zed; Ctrl+bấm lên URL hay đường dẫn file cũng mở.
+                if let Some(link) = self.link_at(e.position, e.modifiers.control) {
+                    link.open(cx);
                 }
             }
         }
@@ -998,12 +1071,17 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
     if !path.starts_with('/') {
         return None;
     }
-    let bytes = path.as_bytes();
+    Some(PathBuf::from(percent_decode(path)))
+}
+
+/// `a%20b` → `a b`; `%` không đi với hai chữ số hex thì để nguyên.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && let Some(b) = path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+            && let Some(b) = text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(b);
             i += 3;
@@ -1012,7 +1090,7 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Shell khi thiết lập không chọn: Linux để alacritty tự chọn. macOS: shell của người dùng chạy thẳng như
@@ -1066,6 +1144,28 @@ fn command_of(pgid: i32) -> String {
     shorten(&std::iter::once(program).chain(args).collect::<Vec<_>>().join(" "), 60)
 }
 
+/// Ô mật khẩu (sudo, ssh, `read -s`): PTY tắt ECHO mà vẫn đọc từng dòng (ICANON). Shell, vim, less… tự vẽ chữ
+/// gõ vào nên tắt cả hai.
+fn password_prompt(master: &File) -> bool {
+    let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: tcgetattr ghi đủ `termios` khi trả về 0, và chỉ khi đó mới đọc nó.
+    let lflag = unsafe {
+        if libc::tcgetattr(master.as_raw_fd(), termios.as_mut_ptr()) != 0 {
+            return false;
+        }
+        termios.assume_init().c_lflag
+    };
+    lflag & libc::ECHO == 0 && lflag & libc::ICANON != 0
+}
+
+/// Nhóm còn tiến trình nào không (kể cả của người dùng khác, như lệnh chạy bằng sudo). Phải hỏi cả nhóm: với
+/// `cat file | less` thì tiến trình đầu nhóm là `cat`, xong từ lâu mà `less` vẫn còn.
+fn group_exists(pgid: i32) -> bool {
+    // SAFETY: tín hiệu 0 không gửi gì, chỉ hỏi nhóm có tồn tại không.
+    let found = unsafe { libc::kill(-pgid, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 fn shorten(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -1084,8 +1184,9 @@ fn write_primary(term: &Term<Listener>, cx: &mut Context<Terminal>) {
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 fn write_primary(_term: &Term<Listener>, _cx: &mut Context<Terminal>) {}
 
-fn make_content(term: &Term<Listener>, bounds: TermBounds) -> Content {
+pub(crate) fn make_content<T: EventListener>(term: &Term<T>, bounds: TermBounds) -> Content {
     let content = term.renderable_content();
+    let (above, below) = links::off_screen(term);
     let cells: Vec<IndexedCell> = content
         .display_iter
         .map(|ic| IndexedCell { point: ic.point, cell: ic.cell.clone() })
@@ -1110,6 +1211,8 @@ fn make_content(term: &Term<Listener>, bounds: TermBounds) -> Content {
         bottom_row_occupied,
         search_active: false,
         search_matches: Vec::new(),
+        above,
+        below,
     }
 }
 
@@ -1131,29 +1234,6 @@ fn clear_saved_screen(term: &mut Term<Listener>) {
     if (new_cursor.line.0 as usize) < term.screen_lines() - 1 {
         term.grid_mut().reset_region((new_cursor.line + 1)..);
     }
-}
-
-/// Chữ trông như URL nằm dưới ô `point` (tách theo khoảng trắng và dấu ngoặc).
-pub fn url_at(cells: &[IndexedCell], point: Point) -> Option<String> {
-    let row: Vec<&IndexedCell> = cells.iter().filter(|c| c.point.line == point.line).collect();
-    let at = row.iter().position(|c| c.point.column == point.column)?;
-    let stop = |c: char| c.is_whitespace() || "<>\"'`|(){}[]".contains(c);
-    if stop(row[at].cell.c) {
-        return None;
-    }
-    let mut start = at;
-    while start > 0 && !stop(row[start - 1].cell.c) {
-        start -= 1;
-    }
-    let mut end = at;
-    while end + 1 < row.len() && !stop(row[end + 1].cell.c) {
-        end += 1;
-    }
-    let word: String = row[start..=end].iter().map(|c| c.cell.c).collect();
-    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-    let (scheme, rest) = word.split_once("://")?;
-    let known = ["http", "https", "file", "ftp", "ssh", "git"];
-    (known.contains(&scheme) && !rest.is_empty()).then(|| word.to_string())
 }
 
 /// Màu ứng với chỉ số bảng 256 màu (và các tên mở rộng 256..268 của alacritty), như Zed.
@@ -1192,27 +1272,10 @@ fn to_rgb(color: Hsla) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn row(text: &str) -> Vec<IndexedCell> {
-        text.chars()
-            .enumerate()
-            .map(|(i, c)| {
-                let mut cell = Cell::default();
-                cell.c = c;
-                IndexedCell { point: Point::new(Line(0), Column(i)), cell }
-            })
-            .collect()
-    }
-
-    #[test]
-    fn urls_are_found_under_the_click() {
-        let cells = row("xem (https://zed.dev/docs). nhé");
-        assert_eq!(
-            url_at(&cells, Point::new(Line(0), Column(10))).as_deref(),
-            Some("https://zed.dev/docs")
-        );
-        assert_eq!(url_at(&cells, Point::new(Line(0), Column(1))), None);
-    }
+    #[cfg(target_os = "linux")]
+    use gpui::{App, AppContext as _, Entity};
+    #[cfg(target_os = "linux")]
+    use std::{cell::RefCell, rc::Rc};
 
     #[test]
     fn paths_are_quoted_only_when_the_shell_needs_it() {
@@ -1283,6 +1346,180 @@ mod tests {
         let mut none = Search { regex: RegexSearch::new("nothing").unwrap(), origin: None };
         assert_eq!(search_jump(&mut term, &mut none, None), SearchStatus::default());
         assert!(term.selection.is_none());
+    }
+
+    #[test]
+    fn password_prompts_are_seen_on_a_real_pty() {
+        use std::{fs::File, os::fd::FromRawFd};
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: openpty ghi hai fd mới; các tham số còn lại được phép là null.
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: hai fd vừa mở, không ai khác giữ.
+        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        let set = |lflag: libc::tcflag_t| {
+            // SAFETY: tcgetattr điền đủ `t` trước khi nó được dùng.
+            unsafe {
+                let mut t: libc::termios = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut t), 0);
+                t.c_lflag = t.c_lflag & !(libc::ECHO | libc::ICANON) | lflag;
+                assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t), 0);
+            }
+        };
+        set(libc::ECHO | libc::ICANON);
+        assert!(!password_prompt(&master), "cat, python: gõ gì hiện nấy");
+        set(libc::ICANON);
+        assert!(password_prompt(&master), "sudo, read -s");
+        set(0);
+        assert!(!password_prompt(&master), "shell, vim: tự vẽ chữ");
+        assert!(!password_prompt(&File::open("/dev/null").unwrap()), "không phải PTY");
+    }
+
+    /// Terminal thật chạy `script` bằng bash, dùng trong `gpui_platform::headless()` (không cửa sổ).
+    #[cfg(target_os = "linux")]
+    fn terminal(script: &str, cx: &mut App) -> Entity<Terminal> {
+        let config = Config::load();
+        let command = Some(("bash".into(), vec!["-c".into(), script.into()]));
+        let spawned = Spawned::new(&config, &Launch { command, working_directory: None }).unwrap();
+        cx.new(|cx| Terminal::new(spawned, &config, config.dark.clone(), cx))
+    }
+
+    /// Các lệnh terminal báo là xong khi chạy `script`, tới lúc shell thoát. Thấy dấu nhắc thì gõ `typed`.
+    #[cfg(target_os = "linux")]
+    fn reports(script: &str, typed: &'static str) -> Vec<(String, Option<u32>)> {
+        let (seen, script) = (Rc::new(RefCell::new(Vec::new())), script.to_string());
+        let reports = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let terminal = terminal(&script, cx);
+            cx.subscribe(&terminal, move |_, event, cx| match event {
+                TermEvent::CommandDone { command, exit, .. } => reports.borrow_mut().push((command.clone(), *exit)),
+                TermEvent::Exited => cx.quit(),
+                _ => {}
+            })
+            .detach();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !terminal.read(cx).command_log.lock().trusted() {
+                assert!(Instant::now() < deadline, "không thấy dấu nhắc");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            terminal.update(cx, |terminal, cx| {
+                terminal.input(typed.as_bytes());
+                terminal.entered(cx);
+            });
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(10)).await;
+                drop(terminal);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        seen.take()
+    }
+
+    /// Người dùng bấm vào thứ họ thấy ở khung hình cuối, dù output vẫn chảy sau đó.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_click_opens_the_link_that_was_on_screen() {
+        gpui_platform::headless().run(|cx| {
+            let script = "seq -f https://a.vn/%g 50; read x; seq 60 70; read x; seq 80 99; read x";
+            terminal(script, cx).update(cx, |t, cx| {
+                let bounds = TermBounds {
+                    cell_width: px(10.),
+                    line_height: px(10.),
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.))),
+                };
+                t.events.push_back(Internal::Resize(bounds));
+                let wait_for = |t: &Terminal, text: &str| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let mut found = RegexSearch::new(text).unwrap();
+                    let whole = Point::new(Line(-1000), Column(0));
+                    while Instant::now() < deadline {
+                        let term = t.term.lock();
+                        let start = whole.max(Point::new(term.topmost_line(), Column(0)));
+                        let end = Point::new(term.bottommost_line(), term.last_column());
+                        if RegexIter::new(start, end, Direction::Right, &term, &mut found).next().is_some() {
+                            return;
+                        }
+                        drop(term);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    panic!("không thấy {text}");
+                };
+                let link = |t: &Terminal, row: f32| {
+                    let link = t.link_at(point(px(95.), px(row * 10. + 5.)), true);
+                    link.map(|link| link.to_string())
+                };
+                // Ở đáy: 10 hàng, hàng cuối trống nên hàng đầu là số 42.
+                wait_for(t, "vn/50");
+                t.sync(cx);
+                assert_eq!(link(t, 0.).as_deref(), Some("https://a.vn/42"));
+                t.write_to_pty(&b"\n"[..]);
+                wait_for(t, "70");
+                assert_eq!(link(t, 0.).as_deref(), Some("https://a.vn/42"), "ở đáy, có dòng mới");
+                // Cuộn lên đầu.
+                t.events.push_back(Internal::Scroll(Scroll::Top));
+                t.sync(cx);
+                assert_eq!(link(t, 3.).as_deref(), Some("https://a.vn/4"));
+                t.write_to_pty(&b"\n"[..]);
+                wait_for(t, "99");
+                assert_eq!(link(t, 3.).as_deref(), Some("https://a.vn/4"), "đang cuộn lên, có dòng mới");
+                t.sync(cx);
+                assert_eq!(link(t, 3.).as_deref(), Some("https://a.vn/4"));
+            });
+            // Vòng lặp sự kiện chưa chạy: thoát ngay ở đây thì nó không nghe thấy.
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_command_is_reported_with_its_own_code_even_if_the_shell_exits_right_after() {
+        let run = |line, job| format!(r"printf '\033]133;C;cmdline_url={line}\007'; {job}; ");
+        let make = run("make", "sh -c 'printf x; sleep 0.3; exit 3'");
+        let make = format!(r"set -m; printf '\033]133;A\007'; read x; {make}");
+        let done = r"printf '\033]133;D;%s\007\033]133;A\007' $?; ";
+        let expected = [("make".to_string(), Some(3))];
+        assert_eq!(reports(&format!("{make}{done}"), "\n"), expected, "cửa sổ đóng ngay");
+        // Dòng gõ sẵn chạy xong trong lúc còn chờ mã của `make`.
+        let echo = run("echo", "echo hi");
+        assert_eq!(reports(&format!("{make}{done}{echo}{done}read x; read -t 1 x"), "\n\n"), expected, "gõ sẵn");
+    }
+
+    #[test]
+    fn a_stopped_pipeline_still_exists_after_its_first_process_is_gone() {
+        use std::os::unix::process::CommandExt as _;
+        // Như `cat file | less`: tiến trình đầu nhóm thoát và đã được thu dọn, tiến trình kia còn.
+        let mut first = std::process::Command::new("sh");
+        let mut first = first.args(["-c", "sleep 30 &"]).process_group(0).spawn().unwrap();
+        let pgid = first.id() as i32;
+        first.wait().unwrap();
+        assert!(group_exists(pgid));
+        // SAFETY: nhóm do test này tạo ra.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        // Tiến trình mồ côi do init thu dọn.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while group_exists(pgid) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_command_of_another_user_exists() {
+        use std::os::unix::fs::MetadataExt as _;
+        let of_root = std::fs::read_dir("/proc").unwrap().flatten().find_map(|entry| {
+            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
+            // SAFETY: getpgid chỉ hỏi nhóm của một tiến trình.
+            let leads = unsafe { libc::getpgid(pid) } == pid;
+            (pid > 1 && leads && entry.metadata().ok()?.uid() == 0).then_some(pid)
+        });
+        // Trong container có khi không có tiến trình nào như vậy.
+        if let Some(pgid) = of_root {
+            assert!(group_exists(pgid), "nhóm {pgid} của root: không gửi được tín hiệu nhưng vẫn có");
+        }
     }
 
     #[test]

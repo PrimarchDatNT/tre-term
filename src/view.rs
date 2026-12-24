@@ -311,14 +311,14 @@ impl TerminalView {
                 self.restart_blink(window, cx);
             }
             TermEvent::Bell => self.bell(window, cx),
-            TermEvent::CommandDone { command, elapsed } => {
+            TermEvent::CommandDone { command, elapsed, exit } => {
                 let config = &self.config;
                 if config.notify_done
                     && !window.is_window_active()
                     && elapsed.as_secs() >= u64::from(config.notify_after)
                     && !command.is_empty()
                 {
-                    let body = format!("Finished after {} · {}", format_duration(*elapsed), self.title(cx));
+                    let body = format!("{} · {}", done_text(*exit, *elapsed), self.title(cx));
                     self.notify_system(window, "done", command.clone(), body, cx);
                 }
             }
@@ -583,8 +583,8 @@ impl TerminalView {
             Command::Copy => self.terminal.update(cx, |t, _| t.copy(None)),
             Command::Paste => self.paste(&Paste, window, cx),
             Command::SelectAll => self.terminal.update(cx, |t, _| t.select_all()),
-            Command::OpenLink(url) => cx.open_url(&url),
-            Command::CopyLink(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
+            Command::OpenLink(link) => link.open(cx),
+            Command::CopyLink(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Command::Clear => self.terminal.update(cx, |t, _| t.clear()),
             Command::OpenFolder(path) => cx.open_with_system(&path),
             Command::NewWindow => self.new_window(cx),
@@ -931,6 +931,16 @@ pub fn window_of_tag(tag: &str) -> Option<u64> {
     tag.split_once(':')?.0.parse().ok()
 }
 
+/// Thông báo lệnh chạy xong: thành công hay lỗi khi biết mã thoát, không thì chỉ nói là xong.
+fn done_text(exit: Option<u32>, elapsed: Duration) -> String {
+    let time = format_duration(elapsed);
+    match exit {
+        Some(0) => format!("Succeeded after {time}"),
+        Some(code) => format!("Failed (exit code {code}) after {time}"),
+        None => format!("Finished after {time}"),
+    }
+}
+
 /// "42 s", "2 min 05 s", "1 h 03 min".
 pub fn format_duration(d: Duration) -> String {
     let s = d.as_secs();
@@ -1073,6 +1083,14 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(42)), "42 s");
         assert_eq!(format_duration(Duration::from_secs(125)), "2 min 05 s");
         assert_eq!(format_duration(Duration::from_secs(3780)), "1 h 03 min");
+    }
+
+    #[test]
+    fn done_notice_tells_success_from_failure() {
+        let elapsed = Duration::from_secs(12);
+        assert_eq!(done_text(Some(0), elapsed), "Succeeded after 12 s");
+        assert_eq!(done_text(Some(101), elapsed), "Failed (exit code 101) after 12 s");
+        assert_eq!(done_text(None, elapsed), "Finished after 12 s", "không biết mã thì như trước");
     }
 
     #[test]

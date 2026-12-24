@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Pixels, Point};
 
+use crate::links::Link;
+
 /// Việc một mục trong menu làm.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Copy,
     Paste,
     SelectAll,
-    OpenLink(String),
+    OpenLink(Link),
     CopyLink(String),
     Clear,
     OpenFolder(PathBuf),
@@ -51,7 +53,7 @@ impl ContextMenu {
     pub fn new(
         position: Point<Pixels>,
         has_selection: bool,
-        link: Option<String>,
+        link: Option<Link>,
         folder: Option<PathBuf>,
     ) -> Self {
         let mut rows = vec![
@@ -62,8 +64,9 @@ impl ContextMenu {
         ];
         if let Some(link) = link {
             rows.push(Row::Separator);
-            rows.push(item("Open Link", None, Command::OpenLink(link.clone()), true));
-            rows.push(item("Copy Link", None, Command::CopyLink(link), true));
+            let text = link.to_string();
+            rows.push(item("Open Link", None, Command::OpenLink(link), true));
+            rows.push(item("Copy Link", None, Command::CopyLink(text), true));
         }
         rows.push(Row::Separator);
         rows.push(item("Clear", Some("Ctrl+Shift+L"), Command::Clear, true));
@@ -148,7 +151,7 @@ mod tests {
         let full = ContextMenu::new(
             point(px(0.), px(0.)),
             false,
-            Some("https://zed.dev".into()),
+            Some(Link::Url("https://zed.dev".into())),
             Some("/tmp".into()),
         );
         assert_eq!(
@@ -159,6 +162,10 @@ mod tests {
             ]
         );
         assert!(!full.is_selectable(0), "không có chữ đang chọn thì Copy mờ");
+        let file = Link::File { path: "/src/a.rs".into(), line: Some(12), column: None };
+        let on_file = ContextMenu::new(point(px(0.), px(0.)), true, Some(file.clone()), None);
+        assert_eq!(on_file.rows[5], item("Open Link", None, Command::OpenLink(file), true));
+        assert_eq!(on_file.rows[6], item("Copy Link", None, Command::CopyLink("/src/a.rs:12".into()), true));
         assert_eq!(
             full.rows[11],
             item("Open Folder", Some("tmp"), Command::OpenFolder("/tmp".into()), true)

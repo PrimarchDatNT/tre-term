@@ -872,7 +872,9 @@ impl Element for TerminalElement {
             let snap_px = |value: Pixels| Pixels::from((f32::from(value) * scale_factor).floor() / scale_factor);
             let origin = point(snap_px(origin.x), snap_px(origin.y));
 
-            let marked_text = self.view.read(cx).ime.clone();
+            // Ở ô mật khẩu, chữ đang gõ dở là một phần mật khẩu: không vẽ (gửi vào PTY thì vẫn như thường).
+            let marked_text =
+                self.view.read(cx).ime.clone().filter(|_| !self.terminal.read(cx).at_password_prompt());
             let input_handler = TerminalInputHandler {
                 view: self.view.clone(),
                 cursor_bounds: layout.ime_cursor_bounds.map(|bounds| bounds + origin),

@@ -44,8 +44,12 @@ Zed), "Reset all" xoá file.
   thông báo của hệ thống (mỗi cửa sổ nhiều nhất một lần mỗi 5 giây).
 - Lệnh chạy xong: lệnh chạy ở tiền cảnh từ 10 giây trở lên (đổi được: 5 s, 30 s, 1 phút) xong khi cửa
   sổ đang ở nền thì có thông báo tên lệnh và thời gian chạy. Biết lệnh đang chạy bằng nhóm tiến trình ở
-  tiền cảnh của PTY (`tcgetpgrp`, như Konsole), nên không cần cài gì thêm vào shell; không biết mã thoát.
-  Bấm vào thông báo thì cửa sổ đó được đưa ra trước.
+  tiền cảnh của PTY (`tcgetpgrp`, như Konsole), nên không cần cài gì thêm vào shell. Shell có phát dấu
+  OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
+  ghi cả dòng lệnh đã gõ và "Succeeded" hay "Failed (exit code 101)", mã là của cả dòng (`a; b` lấy mã của
+  `b`). Shell khác, hay khi không chắc mã là của lệnh nào (vừa thoát một shell lồng bên trong hay ssh, lệnh
+  mới dừng bằng `Ctrl+Z` hay còn để lại tiến trình chạy nền…), thì chỉ ghi "Finished". Bấm vào thông báo thì
+  cửa sổ đó được đưa ra trước.
 - `Ctrl+Shift+A` chọn hết, `Ctrl+Shift+L` xoá phần đã cuộn qua, `Shift+PgUp` / `PgDn` / `Home` /
   `End` / `↑` / `↓` cuộn, `Ctrl+Shift+N` cửa sổ mới (cùng tiến trình, mở ở thư mục shell đang đứng),
   `Ctrl+Shift+W` đóng.
@@ -57,7 +61,16 @@ Zed), "Reset all" xoá file.
   dưới con trỏ để Copy chép được nó (như Zed). Menu dùng được bằng phím: `↑` / `↓`, `Enter`, `←` / `→`
   ở dòng Zoom, `Esc` đóng. App nhận chuột (htop, vim `mouse=a`…) thì chuột phải vào app, `Shift`+chuột
   phải mới ra menu.
-- Bấm vào link OSC 8 (như `ls --hyperlink`) hay `Ctrl`+bấm vào chữ trông như URL để mở.
+- Bấm vào link OSC 8 (như `ls --hyperlink`) hay `Ctrl`+bấm vào chữ trông như URL để mở. `Ctrl`+bấm vào đường
+  dẫn tới một file có thật (tuyệt đối, `~/…`, hay tính từ thư mục shell đang đứng) thì mở nó bằng Zed
+  (`zeditor` / `zed`) ở đúng dòng và cột: `src/a.rs:12:5`, `File "a.py", line 12`, trong ngoặc hay nháy đều
+  được. Không có Zed thì mở bằng app mặc định. Link bị xuống hàng ở mép cửa sổ vẫn nhận đủ. Copy Link trong
+  menu chép đường dẫn tuyệt đối kèm dòng và cột.
+- Bộ gõ (IME): chữ đang gõ dở hiện ở chỗ con trỏ, trừ ô mật khẩu thì không vẽ ra. Nhận ra ô mật khẩu nhờ PTY
+  tắt ECHO mà vẫn đọc theo dòng, như `sudo`, `ssh` lúc hỏi mật khẩu, `read -s` của bash. Chỉ biết được chương
+  trình chạy ở máy này, nên chữ bộ gõ vẫn hiện khi gõ mật khẩu:
+  - bên trong một phiên ssh (`sudo` ở máy kia): PTY ở đây không đổi gì;
+  - cho `sudo` có `pwfeedback` hay `read -s` của fish: chúng tự đọc từng phím như một trình soạn thảo.
 - `tre-term -e lệnh tham-số…` chạy lệnh thay cho shell, `-d thư-mục` chọn thư mục bắt đầu (mặc định
   thư mục hiện tại, hay thư mục nhà nếu đang ở `/`). `RUST_LOG=info tre-term` in log của GPUI (GPU
   nào được chọn…).
@@ -77,6 +90,8 @@ src/
   settings.rs Thiết lập riêng (~/.config/tre-term/settings.json) đè lên Konsole / Zed, dùng chung mọi cửa sổ.
   term.rs     PTY, lưới chữ, chọn, cuộn, chuột, link, tìm kiếm, lệnh ở tiền cảnh, dán đường dẫn,
               thư mục shell đang đứng (alacritty_terminal).
+  marks.rs    Dấu OSC 133 của shell: dòng lệnh vừa xong và mã thoát, đọc từ PTY được bọc lại.
+  links.rs    Link dưới con trỏ: URL, đường dẫn file kèm dòng và cột, nối các hàng bị xuống dòng; mở bằng Zed.
   menu.rs     Menu chuột phải: các mục, mục nào bấm được, chọn bằng phím (phần vẽ ở view.rs).
   input.rs    Ô nhập một dòng (thanh tìm kiếm), theo examples/input.rs của GPUI.
   panel.rs    Bảng Settings.
@@ -154,7 +169,7 @@ Launchpad, Dock), cùng `~/.local/bin/tre-term`; thêm `--default` để làm te
 
 ## Giấy phép
 
-GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím và chuột chép theo terminal của Zed. `src/input.rs` phỏng
+GPL-3.0-or-later (`LICENSE`), vì phần vẽ, phím, chuột và cách nhận link chép theo terminal của Zed. `src/input.rs` phỏng
 theo `examples/input.rs` của GPUI (Apache-2.0, dùng được trong GPL-3.0). Màu theme One Dark /
 One Light dựng sẵn theo giấy phép MIT (`themes/LICENSE-themes`). `vendor/fontdb` giữ giấy phép MIT của
 fontdb (`vendor/fontdb/LICENSE`), `vendor/cosmic-text` giấy phép MIT hoặc Apache-2.0 của cosmic-text

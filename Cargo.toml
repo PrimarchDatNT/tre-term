@@ -1,7 +1,7 @@
 [package]
 name = "tre-term"
 description = "Terminal của TRE: lõi alacritty_terminal và bộ giao diện GPUI của Zed 1.31"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 # Có mã chép theo terminal của Zed (GPL-3.0).
 license = "GPL-3.0-or-later"
@@ -19,8 +19,12 @@ futures = "0.3"
 log = { version = "0.4", features = ["std"] }
 # Đọc settings.json của Zed (JSON có chú thích và dấu phẩy cuối), cùng thư viện Zed dùng.
 serde_json_lenient = "0.2"
-# tcgetpgrp: lệnh nào đang chạy ở tiền cảnh (báo khi lệnh chạy xong).
+# tcgetpgrp: lệnh nào đang chạy ở tiền cảnh (báo khi lệnh chạy xong). tcgetattr: có đang ở ô mật khẩu không.
 libc = "0.2"
+# Kiểu trong trait PTY của alacritty_terminal, để bọc PTY lại (src/marks.rs); cùng bản nó dùng.
+polling = "3"
+# Tìm dấu OSC 133 trong những gì PTY in ra (bộ đọc của alacritty cũng dùng).
+memchr = "2"
 # Ô nhập chữ (thanh tìm kiếm): đi theo cụm ký tự, như ví dụ input của GPUI.
 unicode-segmentation = "1"
 

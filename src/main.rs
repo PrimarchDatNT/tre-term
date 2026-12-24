@@ -9,8 +9,10 @@ mod gpu_hint;
 mod input;
 mod keys;
 mod konsole;
+mod links;
 #[cfg(target_os = "macos")]
 mod mac_open;
+mod marks;
 mod menu;
 mod mouse;
 mod panel;
@@ -18,7 +20,7 @@ mod settings;
 mod term;
 mod view;
 
-use std::{path::PathBuf, process::ExitCode, rc::Rc};
+use std::{path::PathBuf, process::ExitCode, rc::Rc, time::Duration};
 
 use gpui::{
     App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -31,6 +33,9 @@ use crate::{
     term::{Launch, Spawned, Terminal},
     view::TerminalView,
 };
+
+/// Đủ để một thông báo vừa gửi ra khỏi tiến trình (đo được 1–3 ms). GPUI chờ việc lúc thoát nhiều nhất 200 ms.
+const NOTICE_TIME: Duration = Duration::from_millis(150);
 
 const USAGE: &str = "Cách dùng: tre-term [-d|--working-directory THƯ_MỤC] [-e|--command LỆNH [THAM_SỐ...]]
 
@@ -214,6 +219,8 @@ fn main() -> ExitCode {
             }
         })
         .detach();
+        // GPUI gửi thông báo ở một luồng riêng. `cargo build; exit` vừa báo xong là thoát, nên chờ nó gửi đã.
+        cx.on_app_quit(|cx| cx.background_executor().timer(NOTICE_TIME)).detach();
         #[cfg(target_os = "macos")]
         {
             let mut first = Vec::new();

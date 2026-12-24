@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "tre-term"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "futures",
@@ -5027,6 +5027,8 @@ dependencies = [
  "gpui_platform",
  "libc",
  "log",
+ "memchr",
+ "polling",
  "serde_json_lenient",
  "swash",
  "unicode-segmentation",
