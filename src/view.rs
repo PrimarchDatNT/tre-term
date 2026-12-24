@@ -316,7 +316,6 @@ impl TerminalView {
                 if config.notify_done
                     && !window.is_window_active()
                     && elapsed.as_secs() >= u64::from(config.notify_after)
-                    && !command.is_empty()
                 {
                     let body = format!("{} · {}", done_text(*exit, *elapsed), self.title(cx));
                     self.notify_system(window, "done", command.clone(), body, cx);

@@ -48,8 +48,9 @@ Zed), "Reset all" xoá file.
   OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
   ghi cả dòng lệnh đã gõ và "Succeeded" hay "Failed (exit code 101)", mã là của cả dòng (`a; b` lấy mã của
   `b`). Shell khác, hay khi không chắc mã là của lệnh nào (vừa thoát một shell lồng bên trong hay ssh, lệnh
-  mới dừng bằng `Ctrl+Z` hay còn để lại tiến trình chạy nền…), thì chỉ ghi "Finished". Bấm vào thông báo thì
-  cửa sổ đó được đưa ra trước.
+  mới dừng bằng `Ctrl+Z` hay còn để lại tiến trình chạy nền…), thì chỉ ghi "Finished" kèm tên tiến trình, hay
+  "Command" khi nó thoát trước lúc đọc được tên (`echo x | lệnh`). Bấm vào thông báo thì cửa sổ đó được đưa
+  ra trước.
 - `Ctrl+Shift+A` chọn hết, `Ctrl+Shift+L` xoá phần đã cuộn qua, `Shift+PgUp` / `PgDn` / `Home` /
   `End` / `↑` / `↓` cuộn, `Ctrl+Shift+N` cửa sổ mới (cùng tiến trình, mở ở thư mục shell đang đứng),
   `Ctrl+Shift+W` đóng.

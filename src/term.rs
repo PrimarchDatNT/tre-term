@@ -201,6 +201,24 @@ struct Running {
     since: Instant,
 }
 
+impl Running {
+    fn new(pgid: i32, since: Instant) -> Running {
+        let mut running = Running { pgid, command: "Command".to_string(), since };
+        running.switch_to(pgid);
+        running
+    }
+
+    /// Nhóm này vừa ra tiền cảnh. Không đọc được tên khi tiến trình đầu nhóm đã thoát (lệnh ngắn quá, hay `echo x`
+    /// trong `echo x | lệnh`): giữ tên đang có, vì vẫn phải báo lúc xong.
+    fn switch_to(&mut self, pgid: i32) {
+        self.pgid = pgid;
+        let command = command_of(pgid);
+        if !command.is_empty() {
+            self.command = command;
+        }
+    }
+}
+
 /// Lệnh vừa xong, đang chờ dấu của shell để biết mã thoát.
 struct Finished {
     pgid: i32,
@@ -414,8 +432,7 @@ impl Terminal {
             (Some(running), Some(pgid)) => {
                 // `lệnh1; lệnh2`: tính cả chuỗi là một lần chạy, tên theo lệnh sau cùng.
                 if running.pgid != pgid {
-                    running.pgid = pgid;
-                    running.command = command_of(pgid);
+                    running.switch_to(pgid);
                     self.command_log.lock().started();
                 }
             }
@@ -424,7 +441,7 @@ impl Terminal {
                 self.report_finished(cx);
                 self.command_log.lock().started();
                 let since = self.last_enter.filter(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or_else(Instant::now);
-                self.running = Some(Running { pgid, command: command_of(pgid), since });
+                self.running = Some(Running::new(pgid, since));
             }
             (Some(_), None) => {
                 self.stop_running();
@@ -1485,6 +1502,22 @@ mod tests {
         // Dòng gõ sẵn chạy xong trong lúc còn chờ mã của `make`.
         let echo = run("echo", "echo hi");
         assert_eq!(reports(&format!("{make}{done}{echo}{done}read x; read -t 1 x"), "\n\n"), expected, "gõ sẵn");
+    }
+
+    #[test]
+    fn a_command_always_has_a_name_even_if_its_process_is_gone() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = child.id() as i32;
+        child.wait().unwrap();
+        let mut running = Running::new(gone, Instant::now());
+        assert_eq!(running.command, "Command", "`echo x | lệnh`");
+        let this = std::process::id() as i32;
+        running.switch_to(this);
+        let name = command_of(this);
+        assert!(!name.is_empty());
+        assert_eq!(running.command, name, "lệnh sau có tên thì lấy tên nó");
+        running.switch_to(gone);
+        assert_eq!((running.pgid, running.command), (gone, name), "không có thì giữ tên lệnh trước");
     }
 
     #[test]
