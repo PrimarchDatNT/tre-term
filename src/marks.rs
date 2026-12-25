@@ -255,10 +255,16 @@ impl CommandLog {
 pub fn last_child(shell: i32) -> Option<u64> {
     // Hỏi con đang sống trước: con thoát giữa hai lần đọc thì số ở lần đọc sau đã đổi.
     let children = std::fs::read(format!("/proc/{shell}/task/{shell}/children")).ok()?;
-    let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).ok()?;
-    // cminflt: tổng lỗi trang của các con đã thu dọn, con nào chạy cũng có. Trường 11, tên (trường 2) nằm trong ngoặc.
-    let faults = stat.rsplit_once(')')?.1.split_whitespace().nth(8)?;
-    faults.parse().ok().filter(|_| children.is_empty())
+    // cminflt: tổng lỗi trang của các con đã thu dọn, con nào chạy cũng có.
+    stat_field(shell, 11).filter(|_| children.is_empty())
+}
+
+/// Trường thứ `field` (từ 4 trở đi, đánh số như `man proc_pid_stat`) của `/proc/PID/stat`.
+#[cfg(target_os = "linux")]
+pub fn stat_field(pid: i32, field: usize) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Tên (trường 2) nằm trong ngoặc và có thể chứa bất cứ gì, nên đếm từ dấu ngoặc đóng cuối cùng.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(field - 3)?.parse().ok()
 }
 
 #[cfg(not(target_os = "linux"))]

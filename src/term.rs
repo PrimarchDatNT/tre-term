@@ -51,8 +51,8 @@ use crate::{
 const SELECTION_DRAG_THRESHOLD: f32 = 2.0;
 /// Đếm kết quả tìm kiếm tới chừng này thì thôi (hiện "1000+").
 pub const SEARCH_COUNT_LIMIT: usize = 1000;
-/// Nhấn Enter rồi chừng này mới xem lệnh đã chạy chưa (lệnh không in gì thì không có dịp nào khác).
-const ENTER_CHECK_DELAY: Duration = Duration::from_millis(400);
+/// Nhấn Enter, hay một lệnh ra tiền cảnh, rồi chừng này thì xem lại (lệnh không in gì thì không có dịp nào khác).
+const CHECK_DELAY: Duration = Duration::from_millis(400);
 /// Lệnh xong rồi chừng này mới lấy mã thoát: shell lấy lại terminal trước, in dấu xong lệnh sau (fish: vài ms).
 const EXIT_CODE_DELAY: Duration = Duration::from_millis(300);
 
@@ -209,7 +209,7 @@ impl Running {
     }
 
     /// Nhóm này vừa ra tiền cảnh. Không đọc được tên khi tiến trình đầu nhóm đã thoát (lệnh ngắn quá, hay `echo x`
-    /// trong `echo x | lệnh`): giữ tên đang có, vì vẫn phải báo lúc xong.
+    /// trong `echo x | lệnh`) hay chưa kịp `exec`: giữ tên đang có, vì vẫn phải báo lúc xong.
     fn switch_to(&mut self, pgid: i32) {
         self.pgid = pgid;
         let command = command_of(pgid);
@@ -434,6 +434,7 @@ impl Terminal {
                 if running.pgid != pgid {
                     running.switch_to(pgid);
                     self.command_log.lock().started();
+                    self.check_later(cx);
                 }
             }
             (None, Some(pgid)) => {
@@ -442,6 +443,7 @@ impl Terminal {
                 self.command_log.lock().started();
                 let since = self.last_enter.filter(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or_else(Instant::now);
                 self.running = Some(Running::new(pgid, since));
+                self.check_later(cx);
             }
             (Some(_), None) => {
                 self.stop_running();
@@ -488,9 +490,20 @@ impl Terminal {
     /// Vừa nhấn Enter: lệnh không in gì lúc bắt đầu (sleep, cp lâu…) thì phải tự xem lại một lần.
     pub fn entered(&mut self, cx: &mut Context<Self>) {
         self.last_enter = Some(Instant::now());
+        self.check_later(cx);
+    }
+
+    /// Lát nữa xem lại, cả tên: lệnh vừa ra tiền cảnh có khi chưa `exec`, và về sau nó có thể không in gì.
+    fn check_later(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ENTER_CHECK_DELAY).await;
-            this.update(cx, |this, cx| this.check_foreground(cx)).ok();
+            cx.background_executor().timer(CHECK_DELAY).await;
+            this.update(cx, |this, cx| {
+                this.check_foreground(cx);
+                if let Some(running) = &mut this.running {
+                    running.switch_to(running.pgid);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -1152,6 +1165,11 @@ fn command_of(pgid: i32) -> String {
 /// Lệnh của nhóm tiến trình `pgid` (đọc /proc), rút gọn để hiện trong thông báo.
 #[cfg(not(target_os = "macos"))]
 fn command_of(pgid: i32) -> String {
+    // Vừa tách từ shell mà chưa `exec` thì mọi thứ của nó còn là của shell, kể cả tên.
+    const PF_FORKNOEXEC: u64 = 0x40;
+    if crate::marks::stat_field(pgid, 9).is_some_and(|flags| flags & PF_FORKNOEXEC != 0) {
+        return String::new();
+    }
     let cmdline = std::fs::read(format!("/proc/{pgid}/cmdline")).unwrap_or_default();
     let mut args = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned());
     let Some(program) = args.next() else {
@@ -1518,6 +1536,39 @@ mod tests {
         assert_eq!(running.command, name, "lệnh sau có tên thì lấy tên nó");
         running.switch_to(gone);
         assert_eq!((running.pgid, running.command), (gone, name), "không có thì giữ tên lệnh trước");
+    }
+
+    /// Tiến trình vừa tách ra còn mang dòng lệnh của bash tới khi nó `exec` chương trình thật.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_command_seen_before_it_execs_gets_its_own_name_later() {
+        gpui_platform::headless().run(|cx| {
+            let terminal = terminal("set -m; (read x; exec sleep 5)", cx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            // Giữ luồng giao diện tới khi đã `exec`, nên lần đọc tên sau chắc chắn tới sau nó.
+            terminal.update(cx, |t, cx| {
+                while t.running.is_none() {
+                    assert!(Instant::now() < deadline, "không thấy lệnh nào ra tiền cảnh");
+                    std::thread::sleep(Duration::from_millis(5));
+                    t.check_foreground(cx);
+                }
+                let running = t.running.as_ref().unwrap();
+                assert_eq!(running.command, "Command", "chưa exec: đừng lấy tên của bash");
+                t.write_to_pty(&b"\n"[..]);
+                while command_of(running.pgid) != "sleep 5" {
+                    assert!(Instant::now() < deadline, "không exec");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            cx.spawn(async move |cx| {
+                while terminal.read_with(cx, |t, _| t.running.as_ref().unwrap().command != "sleep 5") {
+                    assert!(Instant::now() < deadline, "không đọc lại tên");
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 
     #[test]
