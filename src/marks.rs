@@ -147,6 +147,9 @@ struct Entry {
     line: Option<String>,
     /// Đã xong chưa, và mã thoát nếu shell có cho.
     done: Option<Option<u32>>,
+    /// Chưa xong mà shell ở tiền cảnh lại in dấu nhắc hay nhận Enter: nó đang `read` giữa dòng, dấu `D` đã bị bỏ qua
+    /// (tới lúc chương trình khác ở tiền cảnh), hay nó đã `exec` thành một shell không phát dấu.
+    doubted: bool,
 }
 
 /// Ghép dấu của shell thành "dòng lệnh nào, mã thoát nào". Shell in dấu theo đúng một thứ tự, `A` (dấu nhắc),
@@ -159,6 +162,8 @@ pub struct CommandLog {
     enters: usize,
     /// Shell đang chờ ở dấu nhắc, nên `C` tới là của nó dù đọc trễ. Trong đó là số lần Enter nhấn trước dấu nhắc.
     prompt: Option<usize>,
+    /// Shell có phát dấu `C`. Có shell chỉ phát `A` trong dấu nhắc.
+    starts: bool,
     /// Dòng lệnh mới nhất.
     current: Option<Entry>,
     /// Dòng xong trước nó mà chưa ai lấy kết quả. Dấu `D` tới sau không đổi được nữa.
@@ -183,10 +188,12 @@ impl CommandLog {
             Mark::Start(line) => {
                 let expected = self.enters > 0;
                 self.enters = self.enters.saturating_sub(1);
-                let shell = self.prompt.take().is_some() || shell_in_front;
-                let open = self.current.as_ref().is_some_and(|e| e.done.is_none());
+                let at_prompt = self.prompt.take().is_some();
+                let shell = at_prompt || shell_in_front;
+                self.starts |= expected && shell;
+                let open = !at_prompt && self.current.as_ref().is_some_and(|e| e.done.is_none());
                 let line = line.filter(|_| expected && shell && !open);
-                let last = self.current.replace(Entry { line, done: None });
+                let last = self.current.replace(Entry { line, done: None, doubted: false });
                 // `C` không do Enter là của chương trình đang chạy, `D` ngay trước đó cũng vậy: bỏ cả hai.
                 if expected && self.finished.is_none() {
                     self.finished = last;
@@ -195,9 +202,8 @@ impl CommandLog {
             _ if !shell_in_front => {}
             Mark::Prompt => {
                 self.prompt = Some(self.enters);
-                // Đã về dấu nhắc mà chưa thấy `D`: nó tới lúc chương trình khác ở tiền cảnh nên bị bỏ qua.
                 if let Some(entry) = &mut self.current {
-                    entry.done.get_or_insert(None);
+                    entry.doubted = true;
                 }
             }
             // Chương trình vừa thoát có thể để lại dấu `D` của nó; dấu của shell luôn tới sau và đè lên.
@@ -224,6 +230,8 @@ impl CommandLog {
         } else if let Some(before) = &mut self.prompt {
             // Shell vẫn chờ ở dấu nhắc, nên các lần Enter trước đó đã có chương trình khác nhận.
             self.enters -= std::mem::take(before);
+        } else if let Some(entry) = &mut self.current {
+            entry.doubted = true;
         }
         self.enters += count;
     }
@@ -231,6 +239,19 @@ impl CommandLog {
     /// Shell này tự phát dấu, nên dòng lệnh nào xong cũng có dấu `D`.
     pub fn trusted(&self) -> bool {
         self.trust == Trust::Sure
+    }
+
+    /// Dòng lệnh shell nhận còn đang chạy không, dù lúc này shell có đang ở tiền cảnh (vòng lặp, `while`, `read`…).
+    /// `None` khi shell không cho biết.
+    pub fn line_running(&self) -> Option<bool> {
+        let running = self.current.as_ref().is_some_and(|entry| entry.done.is_none());
+        (self.trusted() && self.starts).then_some(running)
+    }
+
+    /// Có thể sẽ không có dấu nào báo dòng lệnh này xong.
+    pub fn end_unknown(&self) -> bool {
+        let doubted = |entry: &Entry| entry.done.is_none() && entry.doubted;
+        self.line_running().is_none() || self.current.as_ref().is_some_and(doubted)
     }
 
     /// Một lệnh vừa ra tiền cảnh: các dòng đã xong từ trước không phải của nó.
@@ -257,6 +278,29 @@ pub fn last_child(shell: i32) -> Option<u64> {
     let children = std::fs::read(format!("/proc/{shell}/task/{shell}/children")).ok()?;
     // cminflt: tổng lỗi trang của các con đã thu dọn, con nào chạy cũng có.
     stat_field(shell, 11).filter(|_| children.is_empty())
+}
+
+/// Đổi mỗi khi shell làm gì đó: chạy xong một tiến trình con, hay tự tính toán. `None` khi nó đang chờ tiến trình con:
+/// `wait`, hay một tiến trình trong nhóm của chính nó như `$(lệnh)`. Việc chạy nền mà nó không chờ thì không tính.
+#[cfg(target_os = "linux")]
+pub fn activity(shell: i32) -> Option<u64> {
+    let children = std::fs::read_to_string(format!("/proc/{shell}/task/{shell}/children")).ok()?;
+    let own = |pid: &str| pid.parse().is_ok_and(|pid| stat_field(pid, 5) == Some(shell as u64));
+    // Hàm của kernel mà shell đang ngủ trong đó: `wait` của bash là do_wait, của zsh và dash là sigsuspend; chờ gõ thì
+    // là wait_woken hay do_select. Không đọc được thì coi như không chờ.
+    let asleep_in = std::fs::read_to_string(format!("/proc/{shell}/wchan")).unwrap_or_default();
+    let waits = ["do_wait", "sigsuspend"].iter().any(|name| asleep_in.contains(name));
+    if waits || children.split_whitespace().any(own) {
+        return None;
+    }
+    // cminflt, utime, stime: đều chỉ tăng, nên tổng đứng yên là cả ba đứng yên.
+    Some(stat_field(shell, 11)? + stat_field(shell, 14)? + stat_field(shell, 15)?)
+}
+
+/// Không đo được: chỉ còn biết là lần nào xem cũng thấy shell ở tiền cảnh.
+#[cfg(not(target_os = "linux"))]
+pub fn activity(_shell: i32) -> Option<u64> {
+    Some(0)
 }
 
 /// Trường thứ `field` (từ 4 trở đi, đánh số như `man proc_pid_stat`) của `/proc/PID/stat`.
@@ -754,5 +798,53 @@ mod tests {
         read_all(&mut pty);
         let done = log.lock().current.as_ref().and_then(|entry| entry.done);
         assert_eq!(done, Some(Some(3)));
+    }
+
+    #[test]
+    fn a_line_runs_until_its_done_mark() {
+        let mut log = CommandLog::default();
+        log.believe(|| None);
+        log.read(Mark::Prompt, true);
+        log.entered(1, true, || None);
+        assert_eq!(log.line_running(), None, "chưa có dấu C nào: có khi shell chỉ phát A");
+        log.read(Mark::Start(Some("make".into())), true);
+        log.entered(1, false, || None);
+        assert_eq!((log.line_running(), log.end_unknown()), (Some(true), false), "Enter lúc `make` ở tiền cảnh");
+        log.read(Mark::Done(Some(0)), true);
+        assert_eq!((log.line_running(), log.end_unknown()), (Some(false), false));
+        log.read(Mark::Prompt, true);
+        log.read(Mark::Start(Some("exec bash".into())), true);
+        assert!(!log.end_unknown());
+        log.entered(1, true, || None);
+        assert_eq!((log.line_running(), log.end_unknown()), (Some(true), true), "`read`, hay đã thành shell khác");
+    }
+
+    #[test]
+    fn marks_of_a_shell_behind_ssh_say_nothing_about_this_one() {
+        // Bash này chỉ in `A` trong dấu nhắc; `ls` gõ cho fish ở máy kia.
+        let mut log = CommandLog::default();
+        log.believe(|| None);
+        log.read(Mark::Prompt, true);
+        log.entered(1, true, || None);
+        log.entered(1, false, || None);
+        log.read(Mark::Start(Some("ls".into())), false);
+        assert_eq!(log.line_running(), None);
+    }
+
+    #[test]
+    fn a_read_in_the_middle_of_a_line_does_not_end_it() {
+        // Fish in `A` cả cho dấu nhắc của `read`.
+        let mut log = CommandLog::default();
+        log.believe(|| None);
+        log.read(Mark::Prompt, true);
+        log.entered(1, true, || None);
+        log.read(Mark::Start(Some("read x; make".into())), true);
+        log.read(Mark::Prompt, true);
+        assert_eq!((log.line_running(), log.end_unknown()), (Some(true), true));
+        log.entered(1, true, || None);
+        log.started();
+        log.read(Mark::Done(Some(2)), true);
+        assert_eq!((log.line_running(), log.end_unknown()), (Some(false), false));
+        assert_eq!(log.take(), Some(("read x; make".into(), 2)));
     }
 }

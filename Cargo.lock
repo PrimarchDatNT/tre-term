@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "tre-term"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "alacritty_terminal",
  "futures",

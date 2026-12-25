@@ -44,8 +44,10 @@ Zed), "Reset all" xoá file.
   thông báo của hệ thống (mỗi cửa sổ nhiều nhất một lần mỗi 5 giây).
 - Lệnh chạy xong: lệnh chạy ở tiền cảnh từ 10 giây trở lên (đổi được: 5 s, 30 s, 1 phút) xong khi cửa
   sổ đang ở nền thì có thông báo tên lệnh và thời gian chạy. Biết lệnh đang chạy bằng nhóm tiến trình ở
-  tiền cảnh của PTY (`tcgetpgrp`, như Konsole), nên không cần cài gì thêm vào shell. Shell có phát dấu
-  OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
+  tiền cảnh của PTY (`tcgetpgrp`, như Konsole), nên không cần cài gì thêm vào shell. Cả dòng lệnh tính là một
+  lần chạy, kể cả vòng lặp: xong là khi shell về dấu nhắc, không phải lúc nó lấy lại tiền cảnh giữa hai lệnh
+  (bash, zsh: tắt ICANON để tự đọc phím; shell không làm vậy như dash, hay `make; read` đang chờ gõ: đứng yên
+  2 giây, nên thông báo tới trễ chừng đó). Shell có phát dấu OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
   ghi cả dòng lệnh đã gõ và "Succeeded" hay "Failed (exit code 101)", mã là của cả dòng (`a; b` lấy mã của
   `b`). Shell khác, hay khi không chắc mã là của lệnh nào (vừa thoát một shell lồng bên trong hay ssh, lệnh
   mới dừng bằng `Ctrl+Z` hay còn để lại tiến trình chạy nền…), thì chỉ ghi "Finished" kèm tên tiến trình, hay
