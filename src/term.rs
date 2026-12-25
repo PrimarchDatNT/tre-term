@@ -32,8 +32,8 @@ use alacritty_terminal::{
 use futures::{StreamExt, channel::mpsc::UnboundedSender};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, Hsla, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Rgba, ScrollEvent, TouchPhase, point,
-    px, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Rgba, ScrollEvent, Task, TouchPhase,
+    point, px, size,
 };
 
 use crate::{
@@ -51,7 +51,8 @@ use crate::{
 const SELECTION_DRAG_THRESHOLD: f32 = 2.0;
 /// Đếm kết quả tìm kiếm tới chừng này thì thôi (hiện "1000+").
 pub const SEARCH_COUNT_LIMIT: usize = 1000;
-/// Nhấn Enter, hay một lệnh ra tiền cảnh, rồi chừng này thì xem lại (lệnh không in gì thì không có dịp nào khác).
+/// Nhấn Enter rồi chừng này mới xem lệnh đã chạy chưa, và cứ chừng này lại xem nó còn chạy không (lệnh không in
+/// gì thì không có dịp nào khác).
 const CHECK_DELAY: Duration = Duration::from_millis(400);
 /// Lệnh xong rồi chừng này mới lấy mã thoát: shell lấy lại terminal trước, in dấu xong lệnh sau (fish: vài ms).
 const EXIT_CODE_DELAY: Duration = Duration::from_millis(300);
@@ -198,24 +199,45 @@ pub struct SearchStatus {
 struct Running {
     pgid: i32,
     command: String,
+    /// `command` là tên của chính nhóm này, không phải của lệnh trước nó trong chuỗi.
+    named: bool,
     since: Instant,
+    /// Vòng xem lại (`Terminal::watch`), huỷ cùng lúc với lệnh.
+    _watch: Task<()>,
 }
 
 impl Running {
-    fn new(pgid: i32, since: Instant) -> Running {
-        let mut running = Running { pgid, command: "Command".to_string(), since };
-        running.switch_to(pgid);
+    fn new(pgid: i32, since: Instant, watch: Task<()>) -> Running {
+        let mut running = Running { pgid, command: "Command".to_string(), named: false, since, _watch: watch };
+        running.read_name();
         running
     }
 
-    /// Nhóm này vừa ra tiền cảnh. Không đọc được tên khi tiến trình đầu nhóm đã thoát (lệnh ngắn quá, hay `echo x`
-    /// trong `echo x | lệnh`) hay chưa kịp `exec`: giữ tên đang có, vì vẫn phải báo lúc xong.
-    fn switch_to(&mut self, pgid: i32) {
-        self.pgid = pgid;
-        let command = command_of(pgid);
+    /// Không đọc được tên khi tiến trình đầu nhóm đã thoát (lệnh ngắn quá, hay `echo x` trong `echo x | lệnh`) hay
+    /// chưa kịp `exec`: giữ tên đang có, vì vẫn phải báo lúc xong.
+    fn read_name(&mut self) {
+        let command = command_of(self.pgid);
         if !command.is_empty() {
             self.command = command;
+            self.named = true;
         }
+    }
+
+    /// Nhóm này vừa ra tiền cảnh.
+    fn switch_to(&mut self, pgid: i32) {
+        self.pgid = pgid;
+        self.named = false;
+        self.read_name();
+    }
+
+    /// Một lần xem lại, `seen` là nhóm thấy ở lần trước; trả về nhóm đang thấy. Nhóm đã chạy một lúc mà vẫn không
+    /// có tên thì đừng để tên lệnh trước: `make; (cd dist && ./deploy)` mà báo "make" là chỉ nhầm lệnh.
+    fn look_again(&mut self, seen: Option<i32>) -> i32 {
+        self.read_name();
+        if seen == Some(self.pgid) && !self.named {
+            self.command = "Command".to_string();
+        }
+        self.pgid
     }
 }
 
@@ -424,17 +446,24 @@ impl Terminal {
     /// Xem lệnh ở tiền cảnh vừa bắt đầu hay vừa xong. Gọi sau mỗi đợt chữ từ PTY (lệnh xong thì shell
     /// in lại dấu nhắc) và ngay sau khi nhấn Enter.
     pub fn check_foreground(&mut self, cx: &mut Context<Self>) {
+        self.saw_in_front(self.command_in_front(), cx);
+    }
+
+    /// Nhóm đang ở tiền cảnh, `None` khi đó là shell.
+    fn command_in_front(&self) -> Option<i32> {
+        self.master.as_ref().and_then(foreground).filter(|&pgid| pgid != self.pid as i32)
+    }
+
+    fn saw_in_front(&mut self, command: Option<i32>, cx: &mut Context<Self>) {
         if self.exited {
             return;
         }
-        let busy = self.master.as_ref().and_then(foreground).filter(|&pgid| pgid != self.pid as i32);
-        match (self.running.as_mut(), busy) {
+        match (self.running.as_mut(), command) {
             (Some(running), Some(pgid)) => {
                 // `lệnh1; lệnh2`: tính cả chuỗi là một lần chạy, tên theo lệnh sau cùng.
                 if running.pgid != pgid {
                     running.switch_to(pgid);
                     self.command_log.lock().started();
-                    self.check_later(cx);
                 }
             }
             (None, Some(pgid)) => {
@@ -442,8 +471,7 @@ impl Terminal {
                 self.report_finished(cx);
                 self.command_log.lock().started();
                 let since = self.last_enter.filter(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or_else(Instant::now);
-                self.running = Some(Running::new(pgid, since));
-                self.check_later(cx);
+                self.running = Some(Running::new(pgid, since, Self::watch(cx)));
             }
             (Some(_), None) => {
                 self.stop_running();
@@ -467,7 +495,7 @@ impl Terminal {
 
     /// Lệnh ở tiền cảnh không còn ở đó nữa: chờ báo.
     fn stop_running(&mut self) {
-        if let Some(Running { pgid, command, since }) = self.running.take() {
+        if let Some(Running { pgid, command, since, .. }) = self.running.take() {
             self.finished = Some(Finished { pgid, command, elapsed: since.elapsed() });
         }
     }
@@ -490,22 +518,31 @@ impl Terminal {
     /// Vừa nhấn Enter: lệnh không in gì lúc bắt đầu (sleep, cp lâu…) thì phải tự xem lại một lần.
     pub fn entered(&mut self, cx: &mut Context<Self>) {
         self.last_enter = Some(Instant::now());
-        self.check_later(cx);
-    }
-
-    /// Lát nữa xem lại, cả tên: lệnh vừa ra tiền cảnh có khi chưa `exec`, và về sau nó có thể không in gì.
-    fn check_later(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_DELAY).await;
-            this.update(cx, |this, cx| {
-                this.check_foreground(cx);
-                if let Some(running) = &mut this.running {
-                    running.switch_to(running.pgid);
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.check_foreground(cx)).ok();
         })
         .detach();
+    }
+
+    /// Xem lại đều đều tới khi lệnh đang chạy xong: trong `a; b`, `a` xong và `b` chạy mà không in gì thì không có
+    /// dịp nào khác để thấy, và `b` vừa ra tiền cảnh có khi chưa `exec` nên chưa có tên. Thấy shell ở tiền cảnh thì
+    /// bỏ qua: giữa hai lệnh của một vòng lặp cũng vậy, lệnh xong thật thì shell in dấu nhắc.
+    fn watch(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut seen = None;
+            loop {
+                cx.background_executor().timer(CHECK_DELAY).await;
+                let now = this.update(cx, |this, cx| {
+                    if let command @ Some(_) = this.command_in_front() {
+                        this.saw_in_front(command, cx);
+                    }
+                    Some(this.running.as_mut()?.look_again(seen))
+                });
+                let Ok(Some(pgid)) = now else { break };
+                seen = Some(pgid);
+            }
+        })
     }
 
     /// Đặt chữ cần tìm; rỗng là thôi tìm. `regex`: coi chữ là biểu thức chính quy (không thì tìm
@@ -1527,44 +1564,104 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let gone = child.id() as i32;
         child.wait().unwrap();
-        let mut running = Running::new(gone, Instant::now());
+        let mut running = Running::new(gone, Instant::now(), Task::ready(()));
         assert_eq!(running.command, "Command", "`echo x | lệnh`");
         let this = std::process::id() as i32;
         running.switch_to(this);
         let name = command_of(this);
         assert!(!name.is_empty());
         assert_eq!(running.command, name, "lệnh sau có tên thì lấy tên nó");
+        running.pgid = gone;
+        running.look_again(Some(gone));
+        assert_eq!(running.command, name, "tên đã đọc được thì giữ dù tiến trình đầu nhóm thoát");
         running.switch_to(gone);
-        assert_eq!((running.pgid, running.command), (gone, name), "không có thì giữ tên lệnh trước");
+        assert_eq!(running.look_again(Some(this)), gone);
+        assert_eq!(running.command, name, "vừa đổi lệnh: có khi xong ngay, tạm giữ tên lệnh trước");
+        running.look_again(Some(gone));
+        assert_eq!(running.command, "Command", "chạy một lúc mà vẫn không có tên");
+    }
+
+    /// Chạy `script`, gọi `before` trong lúc giữ luồng giao diện, rồi chờ lần xem lại đổi tên lệnh thành `name`.
+    #[cfg(target_os = "linux")]
+    fn is_renamed(script: &'static str, before: fn(&mut Terminal, &mut Context<Terminal>), name: &'static str) {
+        gpui_platform::headless().run(move |cx| {
+            let terminal = terminal(script, cx);
+            terminal.update(cx, before);
+            cx.spawn(async move |cx| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while terminal.read_with(cx, |t, _| t.running.as_ref().unwrap().command != name) {
+                    assert!(Instant::now() < deadline, "không đổi tên thành {name}");
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "chờ mãi: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Lệnh đầu tiên ra tiền cảnh.
+    #[cfg(target_os = "linux")]
+    fn first_command<'a>(t: &'a mut Terminal, cx: &mut Context<Terminal>) -> &'a mut Running {
+        wait_until("lệnh ra tiền cảnh", || {
+            t.check_foreground(cx);
+            t.running.is_some()
+        });
+        t.running.as_mut().unwrap()
     }
 
     /// Tiến trình vừa tách ra còn mang dòng lệnh của bash tới khi nó `exec` chương trình thật.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_command_seen_before_it_execs_gets_its_own_name_later() {
+        let before = |t: &mut Terminal, cx: &mut Context<Terminal>| {
+            let running = first_command(t, cx);
+            assert_eq!(running.command, "Command", "chưa exec: đừng lấy tên của bash");
+            let pgid = running.pgid;
+            t.write_to_pty(&b"\n"[..]);
+            wait_until("exec", || command_of(pgid) == "sleep 5");
+        };
+        is_renamed("set -m; (read x; exec sleep 5)", before, "sleep 5");
+    }
+
+    /// `make; (cd dist && ./deploy)`: phần trong ngoặc không có tên riêng, chạy lâu thì đừng báo là "make".
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_command_without_a_name_does_not_keep_the_previous_one_for_long() {
+        let before = |t: &mut Terminal, cx: &mut Context<Terminal>| {
+            let pgid = first_command(t, cx).pgid;
+            wait_until("exec", || command_of(pgid) == "sh -c read x");
+            t.running.as_mut().unwrap().read_name();
+            t.write_to_pty(&b"\n"[..]);
+            wait_until("lệnh sau", || t.command_in_front().is_some_and(|now| now != pgid));
+        };
+        // Tắt echo để không có gì in ra: chỉ còn vòng xem lại thấy được lệnh sau.
+        is_renamed("stty -echo; set -m; sh -c 'read x'; (read x; :)", before, "Command");
+    }
+
+    /// `make; while …` hay giữa hai lệnh của một vòng lặp: shell ở tiền cảnh mà dòng lệnh chưa xong.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_silent_line_is_not_over_when_the_shell_is_in_front_for_a_while() {
         gpui_platform::headless().run(|cx| {
-            let terminal = terminal("set -m; (read x; exec sleep 5)", cx);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            // Giữ luồng giao diện tới khi đã `exec`, nên lần đọc tên sau chắc chắn tới sau nó.
+            let terminal = terminal("stty -echo; set -m; sh -c 'read x'; read x", cx);
             terminal.update(cx, |t, cx| {
-                while t.running.is_none() {
-                    assert!(Instant::now() < deadline, "không thấy lệnh nào ra tiền cảnh");
-                    std::thread::sleep(Duration::from_millis(5));
-                    t.check_foreground(cx);
-                }
-                let running = t.running.as_ref().unwrap();
-                assert_eq!(running.command, "Command", "chưa exec: đừng lấy tên của bash");
+                let pgid = first_command(t, cx).pgid;
+                wait_until("exec", || command_of(pgid) == "sh -c read x");
                 t.write_to_pty(&b"\n"[..]);
-                while command_of(running.pgid) != "sleep 5" {
-                    assert!(Instant::now() < deadline, "không exec");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_until("shell ra tiền cảnh", || t.command_in_front().is_none());
             });
             cx.spawn(async move |cx| {
-                while terminal.read_with(cx, |t, _| t.running.as_ref().unwrap().command != "sleep 5") {
-                    assert!(Instant::now() < deadline, "không đọc lại tên");
-                    cx.background_executor().timer(Duration::from_millis(20)).await;
-                }
+                cx.background_executor().timer(CHECK_DELAY * 3).await;
+                assert!(terminal.read_with(cx, |t, _| t.running.is_some() && t.finished.is_none()));
                 cx.update(|cx| cx.quit());
             })
             .detach();
