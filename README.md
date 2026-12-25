@@ -47,7 +47,9 @@ Zed), "Reset all" xoá file.
   tiền cảnh của PTY (`tcgetpgrp`, như Konsole), nên không cần cài gì thêm vào shell. Cả dòng lệnh tính là một
   lần chạy, kể cả vòng lặp: xong là khi shell về dấu nhắc, không phải lúc nó lấy lại tiền cảnh giữa hai lệnh
   (bash, zsh: tắt ICANON để tự đọc phím; shell không làm vậy như dash, hay `make; read` đang chờ gõ: đứng yên
-  2 giây, nên thông báo tới trễ chừng đó). Shell có phát dấu OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
+  2 giây, nên thông báo tới trễ chừng đó). Ở bash, zsh thì vòng lặp có `read -n1` chờ phím cũng tắt ICANON nên có
+  thể bị coi là xong giữa chừng, và lệnh không in gì chạy sau khi shell đã đứng yên quá 2 giây (`read -t 5; sleep
+  30`) thì có thể không được báo. Shell có phát dấu OSC 133 kèm dòng lệnh (`133;C;cmdline_url=…`) và mã thoát (`133;D;mã`), như fish từ bản 4, thì thông báo
   ghi cả dòng lệnh đã gõ và "Succeeded" hay "Failed (exit code 101)", mã là của cả dòng (`a; b` lấy mã của
   `b`). Shell khác, hay khi không chắc mã là của lệnh nào (vừa thoát một shell lồng bên trong hay ssh, lệnh
   mới dừng bằng `Ctrl+Z` hay còn để lại tiến trình chạy nền…), thì chỉ ghi "Finished" kèm tên tiến trình, hay

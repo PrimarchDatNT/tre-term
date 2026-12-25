@@ -501,6 +501,10 @@ impl Terminal {
     /// Dòng lệnh đã xong lúc `end`.
     fn line_over(&mut self, end: Instant, cx: &mut Context<Self>) {
         self.stop_running(end);
+        // Không có gì để báo thì thôi, kẻo lần xem ở dưới lại bật vòng `watch` vừa dừng vì shell đứng yên.
+        if self.finished.is_none() {
+            return;
+        }
         if !self.command_log.lock().trusted() {
             return self.report_finished(cx);
         }
@@ -1726,6 +1730,13 @@ mod tests {
                     cx.background_executor().timer(Duration::from_millis(20)).await;
                 }
                 assert!(took.borrow().unwrap() + IDLE_SHELL <= start.elapsed(), "xong sớm quá, hay tính cả lúc đứng yên");
+                // Shell cứ đứng yên thì cũng thôi xem lại.
+                while terminal.read_with(cx, |t, _| t.watcher.is_some()) {
+                    assert!(start.elapsed() < Duration::from_secs(20), "xem lại mãi");
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                cx.background_executor().timer(EXIT_CODE_DELAY * 3).await;
+                assert!(terminal.read_with(cx, |t, _| t.watcher.is_none()), "dừng rồi lại tự bật");
                 terminal.update(cx, after);
                 cx.update(|cx| cx.quit());
             })
@@ -1749,8 +1760,8 @@ mod tests {
             t.write_to_pty(&b"\n"[..]);
             wait_until("dấu nhắc", || t.front() == Front::Prompt);
         };
-        // Việc chạy nền còn đó thì shell vẫn là đứng yên.
-        let script = "stty -echo; set -m; sleep 15 & sh -c 'read x'; read x; stty -icanon; read x";
+        // Việc chạy nền còn đó thì shell vẫn là đứng yên. `tail --pid` tự thoát theo shell, không để sót lại.
+        let script = "stty -echo; set -m; tail --pid=$$ -f /dev/null & sh -c 'read x'; read x; stty -icanon; read x";
         is_over_when_idle(script, before, after);
     }
 
@@ -1793,8 +1804,9 @@ mod tests {
             before.is_some() && activity(pid).is_some_and(|now| Some(now) != before)
         });
         check("x=$(sleep 5); :", "$(lệnh)", |pid| activity(pid).is_none());
-        check("set -m; sleep 5 & wait", "wait", |pid| activity(pid).is_none());
-        check("set -m; sleep 5 & read x", "read", |pid| activity(pid).is_some());
+        // Bash chờ `tail`, `tail` chờ bash: phải có hạn, kẻo test bị giết giữa chừng thì cả hai sống mãi.
+        check("set -m; timeout 15 tail --pid=$$ -f /dev/null & wait", "wait", |pid| activity(pid).is_none());
+        check("set -m; tail --pid=$$ -f /dev/null & read x", "read", |pid| activity(pid).is_some());
     }
 
     /// Nhấn Enter xong thì xem lại tới khi thấy lệnh: lần xem đầu có khi rơi đúng vào giữa hai lệnh của vòng lặp.
