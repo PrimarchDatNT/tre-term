@@ -1820,8 +1820,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_silent_command_is_seen_however_late_it_starts() {
         gpui_platform::headless().run(|cx| {
-            // Không `set -m` thì lệnh chạy trong nhóm của shell: lúc nào cũng thấy shell ở tiền cảnh.
-            let script = "stty -echo; while ! read -t 0.05 x; do /bin/true; done; set -m; sh -c 'read x'";
+            // Không `set -m` thì lệnh chạy trong nhóm của shell: lúc nào cũng thấy shell ở tiền cảnh. `; true` ở cuối:
+            // bash 5.2 (Debian 13) `exec` thẳng lệnh cuối của `bash -c` thay cho chính nó, kể cả khi `set -m`, nên lệnh
+            // không có nhóm riêng.
+            let script = "stty -echo; while ! read -t 0.05 x; do /bin/true; done; set -m; sh -c 'read x'; true";
             let terminal = terminal(script, cx);
             terminal.update(cx, |t, cx| {
                 let echo = |t: &Terminal| local_flags(t.master.as_ref().unwrap()).unwrap() & libc::ECHO != 0;
