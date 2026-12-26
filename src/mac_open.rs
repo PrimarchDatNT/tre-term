@@ -10,7 +10,7 @@ use crate::term::Launch;
 pub fn launch_for_url(url: &str) -> Option<Launch> {
     let path = PathBuf::from(percent_decode(url.strip_prefix("file://")?));
     if path.is_dir() {
-        return Some(Launch { command: None, working_directory: Some(path) });
+        return Some(Launch { working_directory: Some(path), ..Launch::default() });
     }
     if !path.is_file() {
         return None;
@@ -32,6 +32,7 @@ pub fn launch_for_url(url: &str) -> Option<Launch> {
     Some(Launch {
         command: Some((shell.clone(), vec!["-lc".into(), format!("{run}; exec {} -l", quote(&shell))])),
         working_directory: path.parent().map(Path::to_path_buf),
+        ..Launch::default()
     })
 }
 

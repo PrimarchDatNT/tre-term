@@ -20,14 +20,26 @@ options=('!lto')
 
 _root() { cd "$startdir/../.."; }
 
+# tre-term chọn đúng các tệp font của gói ttf-roboto-mono-nerd trước mọi font cùng tên khác (bản người
+# dùng tự cài ở ~/.local/share/fonts…), để chữ vẽ ra không đổi theo máy (src/main.rs:
+# prefer_bundled_fonts). Kê từng tệp chứ không cả /usr/share/fonts/TTF, thư mục chung của nhiều gói font.
+# Đặt cho cả build() lẫn check(): đổi biến này thì cargo dựng lại tre-term.
+_font_paths() {
+  TRE_TERM_FONT_PATHS=$(pacman -Qlq ttf-roboto-mono-nerd | grep -E '\.(ttf|otf)$' | paste -sd:)
+  [ -n "$TRE_TERM_FONT_PATHS" ] || { echo "không đọc được tệp của gói ttf-roboto-mono-nerd" >&2; return 1; }
+  export TRE_TERM_FONT_PATHS
+}
+
 build() {
   _root
+  _font_paths
   export CARGO_TARGET_DIR="$srcdir/target"
   cargo build --release --locked
 }
 
 check() {
   _root
+  _font_paths
   export CARGO_TARGET_DIR="$srcdir/target"
   cargo test --release --locked
   # fontdb sửa trong vendor/: test phần đọc kết quả fc-list.
@@ -38,14 +50,6 @@ check() {
 
 package() {
   _root
-  install -Dm755 "$srcdir/target/release/tre-term" "$pkgdir/usr/bin/tre-term"
-  install -Dm644 packaging/tre-term.desktop "$pkgdir/usr/share/applications/tre-term.desktop"
-  # icon (vẽ bằng tools/app-icon.py), mọi cỡ trong hicolor
-  local f
-  for f in packaging/icons/hicolor/*/apps/tre-term.png; do
-    install -Dm644 "$f" "$pkgdir/usr/share/icons/${f#packaging/icons/}"
-  done
-  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 themes/LICENSE-themes "$pkgdir/usr/share/licenses/$pkgname/LICENSE-themes"
+  # Chép file (chung với gói Debian): packaging/install-tree.sh.
+  SRCDIR="$srcdir" packaging/install-tree.sh "$pkgdir"
 }

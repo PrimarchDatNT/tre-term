@@ -1,0 +1,30 @@
+# Môi trường dựng gói .deb của tre-term cho Debian 13 (trixie) amd64: build-deb.sh dựng image này bằng
+# podman (không cần root) rồi build trong đó. Mã nguồn, bộ đệm cargo và thư mục target không nằm trong
+# image mà gắn vào lúc chạy (xem build-deb.sh), nên image chỉ đổi khi đổi file này.
+FROM docker.io/library/debian:trixie
+
+# Thư viện để biên dịch (bản -dev: xcb, xkbcommon(-x11) liên kết thẳng; freetype, fontconfig cho crate
+# font-kit của GPUI như máy dựng Arch có sẵn), công cụ đóng gói (dpkg-dev cho dpkg-shlibdeps, lintian).
+# fontconfig (fc-list, fc-match) cho test font và test vẽ chữ; không cài font nào: test dùng đúng các tệp
+# font đóng vào gói (build-deb.sh --check).
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential pkgconf git curl ca-certificates xz-utils \
+      libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libfontconfig-dev \
+      fontconfig dpkg-dev lintian \
+ && rm -rf /var/lib/apt/lists/*
+
+# rustc 1.85 của trixie cũ hơn mức các crate cần: cài Rust bằng rustup, ghim cả bản rustup (kiểm
+# sha256) lẫn bản Rust (cùng bản dựng gói Arch trên máy dev, cùng bản gói Debian của tre-de). Không ghim
+# bằng rust-toolchain.toml trong repo, để bản dựng Arch và lúc làm việc hằng ngày vẫn dùng Rust của máy.
+ARG RUSTUP_VERSION=1.29.4
+ARG RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+ARG RUST_VERSION=1.100.1
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL -o /tmp/rustup-init \
+      "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+ && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+ && chmod +x /tmp/rustup-init \
+ && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
+ && rm /tmp/rustup-init \
+ && rustc --version && cargo --version

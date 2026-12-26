@@ -83,6 +83,19 @@ use tinyvec::TinyVec;
 ))]
 mod fc_list;
 
+/// tre-term: font của chính chương trình (tệp font của gói, hay thư mục chứa chúng) đứng trước mọi font
+/// khác trong `Database::load_system_fonts`, để đúng các tệp đó thắng bản cùng tên khác (người dùng tự
+/// cài, gói khác). `list`: các đường dẫn cách nhau bằng `:`, mỗi đường dẫn là một tệp hay một thư mục.
+/// Gọi trước lần nạp font đầu tiên; chỉ lần gọi đầu có tác dụng.
+#[cfg(all(
+    unix,
+    feature = "fs",
+    not(any(target_os = "macos", target_os = "android"))
+))]
+pub fn prefer_font_paths(list: &str) {
+    fc_list::set_preferred(fc_list::split_paths(list));
+}
+
 /// A unique per database face ID.
 ///
 /// Since `Database` is not global/unique, we cannot guarantee that a specific ID
@@ -475,12 +488,22 @@ impl Database {
             // mất ~2 giây thay vì ~34 giây). Không có fc-list thì quét file như fontdb gốc.
             #[cfg(feature = "fs")]
             {
-                if let Some(faces) = fc_list::query() {
+                if let Some(mut faces) = fc_list::query() {
+                    fc_list::put_preferred_first(&mut faces, fc_list::preferred());
                     for (face, axis) in faces {
                         let id = self.push_face_info(face);
                         self.weight_axes.insert(id, axis);
                     }
                     return;
+                }
+            }
+
+            // Không có fc-list: nạp font ưu tiên trước (bản cùng tên nạp sau thì thua).
+            for path in fc_list::preferred() {
+                if path.is_dir() {
+                    self.load_fonts_dir(path);
+                } else {
+                    let _ = self.load_font_file(path);
                 }
             }
 

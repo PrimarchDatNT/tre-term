@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::string::{String, ToString};
+use std::sync::OnceLock;
 use std::vec::Vec;
 
 use crate::{FaceInfo, Language, Source, Stretch, Style, Weight, ID};
@@ -40,6 +41,37 @@ pub(crate) fn query() -> Option<Vec<FcFace>> {
     } else {
         Some(faces)
     }
+}
+
+/// Font của chính chương trình (tệp hay thư mục), xem [`crate::prefer_font_paths`].
+static PREFERRED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+pub(crate) fn set_preferred(paths: Vec<PathBuf>) {
+    let _ = PREFERRED.set(paths);
+}
+
+/// `a:b:c` thành các đường dẫn, bỏ phần rỗng.
+pub(crate) fn split_paths(list: &str) -> Vec<PathBuf> {
+    list.split(':').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+}
+
+pub(crate) fn preferred() -> &'static [PathBuf] {
+    PREFERRED.get().map_or(&[], Vec::as_slice)
+}
+
+/// Đưa face của các tệp trong `paths` (đúng tệp đó, hay nằm trong thư mục đó) lên trước, giữ nguyên thứ
+/// tự còn lại. Chọn font theo họ, độ đậm, kiểu nghiêng thì face đứng trước thắng khi hai face giống nhau,
+/// nên tệp font của gói thắng bản cùng tên người dùng tự cài (~/.local/share/fonts) hay của gói khác.
+pub(crate) fn put_preferred_first(faces: &mut [FcFace], paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    // `Path::starts_with` so từng thành phần: đúng tệp đó, hay một tệp trong thư mục đó.
+    let inside = |face: &FcFace| match &face.0.source {
+        Source::File(path) => paths.iter().any(|p| path.starts_with(p)),
+        _ => false,
+    };
+    faces.sort_by_key(|face| !inside(face));
 }
 
 /// Đọc kết quả của `fc-list --format FORMAT`. Như fontdb: chỉ file TrueType/OpenType, mỗi face
@@ -266,6 +298,42 @@ mod tests {
 
     fn infos(text: &str) -> Vec<FaceInfo> {
         parse(text).into_iter().map(|(f, _)| f).collect()
+    }
+
+    #[test]
+    fn bundled_fonts_come_before_copies_with_the_same_name() {
+        let text = "\
+/home/u/.local/share/fonts/RobotoMonoNerdFont-Medium.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Md\t0\t100\t100\t100\tFalse
+/usr/share/fonts/TTF/Hack-Regular.ttf\t0\tHack\ten\tHack-Regular\t0\t80\t100\t100\tFalse
+/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Medium.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Md\t0\t100\t100\t100\tFalse
+/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Bd\t0\t200\t100\t100\tFalse
+";
+        let path = |f: &FcFace| match &f.0.source {
+            Source::File(p) => p.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
+        let mut faces = parse(text);
+        put_preferred_first(&mut faces, &[]);
+        assert!(path(&faces[0]).starts_with("/home"), "không có thư mục ưu tiên: giữ thứ tự của fontconfig");
+        put_preferred_first(&mut faces, &split_paths("/usr/share/fonts/truetype/tre-term"));
+        let order: Vec<String> = faces.iter().map(path).collect();
+        assert_eq!(
+            order,
+            [
+                "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Medium.ttf",
+                "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf",
+                "/home/u/.local/share/fonts/RobotoMonoNerdFont-Medium.ttf",
+                "/usr/share/fonts/TTF/Hack-Regular.ttf",
+            ]
+        );
+        // Gói Arch: từng tệp của gói ttf-roboto-mono-nerd, không cả thư mục chung /usr/share/fonts/TTF.
+        let mut faces = parse(text);
+        let arch = "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf::/usr/share/fonts/TTF/Hack";
+        put_preferred_first(&mut faces, &split_paths(arch));
+        let order: Vec<String> = faces.iter().map(path).collect();
+        assert_eq!(order[0], "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf");
+        assert_eq!(order[1], "/home/u/.local/share/fonts/RobotoMonoNerdFont-Medium.ttf", "chỉ đúng tệp đã kê");
+        assert!(order[2].ends_with("Hack-Regular.ttf"), "`Hack` không phải tiền tố của `Hack-Regular.ttf`");
     }
 
     #[test]

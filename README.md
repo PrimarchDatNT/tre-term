@@ -1,6 +1,7 @@
 # tre-term
 
-Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó): lõi
+Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó), tên hiện trong menu
+ứng dụng là **Tre Term** (chương trình, mã app và biểu tượng vẫn là `tre-term`): lõi
 alacritty_terminal và bộ giao diện GPUI đúng bản Zed 1.31 dùng, phần vẽ chép theo terminal của Zed
 (gom các ô cùng kiểu chữ rồi dàn chữ với bề rộng ô cố định, ký tự khối vẽ bằng hình chữ nhật cho
 liền, vùng chọn bo góc, con trỏ như editor của Zed, chừa một ô bên trái), nên chữ ra giống terminal
@@ -77,8 +78,12 @@ Zed), "Reset all" xoá file.
   - bên trong một phiên ssh (`sudo` ở máy kia): PTY ở đây không đổi gì;
   - cho `sudo` có `pwfeedback` hay `read -s` của fish: chúng tự đọc từng phím như một trình soạn thảo.
 - `tre-term -e lệnh tham-số…` chạy lệnh thay cho shell, `-d thư-mục` chọn thư mục bắt đầu (mặc định
-  thư mục hiện tại, hay thư mục nhà nếu đang ở `/`). `RUST_LOG=info tre-term` in log của GPUI (GPU
-  nào được chọn…).
+  thư mục hiện tại, hay thư mục nhà nếu đang ở `/`), `-T tên` đặt tên cửa sổ khi chương trình chưa đặt
+  (như xterm; Debian đòi `-e` và `-T` ở mọi `x-terminal-emulator`). `RUST_LOG=info tre-term` in log của
+  GPUI (GPU nào được chọn…).
+- Compositor không vẽ khung cửa sổ (GNOME: mutter không có xdg-decoration) thì tre-term tự vẽ thanh tiêu
+  đề: tên cửa sổ, các nút theo `button-layout` của GNOME (mặc định chỉ nút đóng), kéo để di chuyển,
+  nhấp đúp để phóng to, chuột phải mở menu cửa sổ, đổi cỡ ở mép. TRE, KWin, sway tự vẽ khung như trước.
 - Chưa có: tab, chia đôi, chế độ vi, ảnh trong terminal (sixel / kitty), chỉnh tương phản tự động
   (`minimum_contrast`).
 
@@ -106,6 +111,7 @@ src/
   view.rs     Phím tắt, nhấp nháy con trỏ, cỡ chữ, menu chuột phải, thanh tìm kiếm, chuông, thông báo,
               thả file, sáng/tối, tiêu đề cửa sổ.
   gpu_hint.rs Nhớ máy không dùng được Vulkan (GPUI phải chạy OpenGL) để lần mở sau khỏi dò Vulkan.
+  titlebar.rs Thanh tiêu đề và mép đổi cỡ tự vẽ khi compositor không vẽ khung (GNOME).
 packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, icon (icons/: các cỡ trong hicolor và bản 1024 px).
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
@@ -122,7 +128,12 @@ Patch thứ năm là `vendor/fontdb`: fontdb gốc lúc khởi động mở hế
 độ đậm, kiểu chữ. Trên ổ cứng cơ với hơn nghìn font, lần mở đầu tiên sau khi bật máy mất cả nửa phút và
 đọc gần 800 MB. Bản sửa (`src/fc_list.rs`) lấy danh sách đó từ cache của fontconfig qua `fc-list` (vài
 chục ms, kể cả khi cache lạnh chỉ khoảng 2 giây); không có `fc-list` thì quét như cũ. File font chỉ được
-mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó.
+mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó. Gói dựng với
+`TRE_TERM_FONT_PATHS` kê các tệp font của gói (Arch: các tệp của ttf-roboto-mono-nerd, lấy bằng
+`pacman -Qlq` lúc dựng; Debian: thư mục RobotoMono Nerd Font đóng kèm): `prefer_font_paths` đưa các tệp đó
+lên trước, nên bản cùng tên khác (người dùng tự cài, gói khác) không thay được chúng.
+`tests/render.rs` vẽ chữ theo đúng đường của GPUI trên CPU và in mã băm từng ảnh, để so từng điểm ảnh giữa
+hai máy (`TRE_TERM_RENDER_OUT=THƯ_MỤC` ghi thêm ảnh).
 
 Patch thứ sáu là `vendor/cosmic-text` (chỉ giữ `src/` và giấy phép): mỗi lần chọn font cho một kiểu chữ
 mới (`FontSystem::get_font_matches`), cosmic-text mở mọi face có độ đậm khác độ đậm cần, tức gần như mọi
@@ -152,7 +163,11 @@ cargo build --release          # lần đầu khoảng 3 phút
 cargo test
 cd packaging/arch && makepkg -si
 tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói về dist/, cài lên MÁY_CÀI
+packaging/debian/build-deb.sh [--check]    # gói .deb cho Debian 13, dựng trong podman
 ```
+
+Gói Debian: xem [packaging/debian/README.md](packaging/debian/README.md). Cả hai gói chép file bằng
+`packaging/install-tree.sh`.
 
 macOS: rust và Xcode (không cần bộ Metal của Xcode: GPUI biên dịch shader lúc chạy).
 `packaging/macos/install.sh` dựng bản release và cài **Tre Term.app** vào /Applications (Spotlight,

@@ -1,0 +1,4 @@
+# Báo nhầm: skrifa (crate Rust vẽ nét font, swash dùng) có bảng tên các font "tricky" chép từ FreeType
+# ("HuaTianSongTi?", "MingLiU"…), chuỗi lintian dùng để nhận ra FreeType. tre-term không chứa mã FreeType
+# (readelf: không liên kết libfreetype, không có hàm FT_*).
+tre-term: embedded-library freetype [usr/bin/tre-term]

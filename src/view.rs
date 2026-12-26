@@ -304,7 +304,11 @@ impl TerminalView {
         match event {
             TermEvent::TitleChanged => {
                 let title = terminal.read(cx).title.clone();
-                window.set_window_title(title.as_deref().filter(|t| !t.is_empty()).unwrap_or("Terminal"));
+                window.set_window_title(title.as_deref().filter(|t| !t.is_empty()).unwrap_or(crate::DISPLAY_NAME));
+                // Thanh tiêu đề tự vẽ (titlebar.rs) hiện tên mới.
+                if matches!(window.window_decorations(), gpui::Decorations::Client { .. }) {
+                    cx.notify();
+                }
             }
             TermEvent::BlinkChanged(blinking) => {
                 self.terminal_blinking = *blinking;
@@ -327,7 +331,7 @@ impl TerminalView {
     }
 
     fn title(&self, cx: &App) -> String {
-        self.terminal.read(cx).title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "Terminal".into())
+        self.terminal.read(cx).title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| crate::DISPLAY_NAME.into())
     }
 
     /// Chuông: cửa sổ đang xem thì nháy màn hình, đang ẩn thì gửi thông báo.
@@ -1009,7 +1013,8 @@ impl Render for TerminalView {
             .then(|| crate::panel::render(&palette, &self.settings_focus, &self.settings_scrolls, window, cx));
         let flash = Hsla { a: 0.12, ..palette.foreground };
         let drop_tint = Hsla { a: 0.10, ..palette.ansi[12] };
-        div()
+        let title = SharedString::from(self.title(cx));
+        let body = div()
             .id("terminal-view")
             .relative()
             .size_full()
@@ -1068,7 +1073,9 @@ impl Render for TerminalView {
             )
             .children(search)
             .children(settings)
-            .children(menu)
+            .children(menu);
+        // Compositor không vẽ khung cửa sổ (GNOME): tự vẽ thanh tiêu đề (titlebar.rs).
+        crate::titlebar::frame(body.into_any_element(), title, &palette, window, cx)
     }
 }
 
