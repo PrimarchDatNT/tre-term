@@ -1,16 +1,20 @@
 # tre-term
 
-Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó), tên hiện trong menu
-ứng dụng là **Tre Term** (chương trình, mã app và biểu tượng vẫn là `tre-term`): lõi
+Terminal của [TRE](https://github.com/PrimarchDatNT/tre-de) (`Super+Enter` mở nó), tên hiện trong menu
+ứng dụng là **Tre Term** (chương trình, mã app, tệp .desktop và biểu tượng vẫn là `tre-term`): lõi
 alacritty_terminal và bộ giao diện GPUI đúng bản Zed 1.31 dùng, phần vẽ chép theo terminal của Zed
 (gom các ô cùng kiểu chữ rồi dàn chữ với bề rộng ô cố định, ký tự khối vẽ bằng hình chữ nhật cho
 liền, vùng chọn bo góc, con trỏ như editor của Zed, chừa một ô bên trái), nên chữ ra giống terminal
-trong Zed. Chạy được ở mọi phiên Wayland hay X11, không chỉ TRE.
+trong Zed. Chạy được ở mọi phiên Wayland hay X11, không chỉ TRE; có gói cho Arch/CachyOS, Debian 13 (.deb)
+và bản cài cho macOS.
 
 Font, cỡ chữ, độ đậm, giãn dòng và màu đọc từ `~/.config/zed/settings.json`: phần `terminal`, và
 `theme` theo sáng/tối của hệ thống như Zed (theme tìm trong `~/.config/zed/themes`, extension của Zed,
 rồi One Dark / One Light / Frog Green dựng sẵn). Không có Zed thì RobotoMono Nerd Font Medium
-15.33 px, màu Frog Green.
+15.33 px, màu Frog Green. Trên Linux, RobotoMono Nerd Font đi theo gói (Arch: `ttf-roboto-mono-nerd`,
+Debian: đóng kèm) và đứng trước mọi bản cùng tên khác trong máy. Thiết lập chữ của distro hay desktop
+(fontconfig, GNOME, XFCE) không đổi được cách vẽ chữ, nên chữ ra y như nhau từng điểm ảnh trên Arch và
+Debian (`tests/render.rs`, xem dưới).
 
 Có Konsole với profile mặc định (`DefaultProfile` trong `~/.config/konsolerc`) thì font, cỡ chữ (điểm ×
 96/72), độ đậm, bảng màu (`ColorScheme`: 16 màu, màu mờ cho chữ mờ, màu chữ, màu nền), chiều cao dòng
@@ -112,7 +116,9 @@ src/
               thả file, sáng/tối, tiêu đề cửa sổ.
   gpu_hint.rs Nhớ máy không dùng được Vulkan (GPUI phải chạy OpenGL) để lần mở sau khỏi dò Vulkan.
   titlebar.rs Thanh tiêu đề và mép đổi cỡ tự vẽ khi compositor không vẽ khung (GNOME).
-packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, icon (icons/: các cỡ trong hicolor và bản 1024 px).
+packaging/    File .desktop, PKGBUILD cho Arch/CachyOS, debian/ (gói .deb, trang man), macos/install.sh,
+              install-tree.sh (danh sách file chung của gói Arch và Debian), icon (icons/: các cỡ trong
+              hicolor và bản 1024 px).
 vendor/fontdb fontdb 0.23 (cosmic-text dùng) sửa một chỗ, xem dưới.
 vendor/cosmic-text cosmic-text 0.19 (GPUI dùng) sửa một chỗ, xem dưới.
 vendor/swash  swash 0.2.10 (GPUI dùng để tô glyph) sửa một chỗ, xem dưới.
@@ -166,8 +172,10 @@ tools/remote-build.sh MÁY_DỰNG [MÁY_CÀI]   # dựng trên MÁY_DỰNG, gói
 packaging/debian/build-deb.sh [--check]    # gói .deb cho Debian 13, dựng trong podman
 ```
 
-Gói Debian: xem [packaging/debian/README.md](packaging/debian/README.md). Cả hai gói chép file bằng
-`packaging/install-tree.sh`.
+Gói Debian cài bằng `sudo apt install ./tre-term_0.7.6-1_amd64.deb`. Gói đăng ký tre-term làm
+`x-terminal-emulator` với ưu tiên 20, dưới GNOME Terminal và Console (40), nên terminal mặc định của GNOME
+không đổi; chọn tre-term bằng `sudo update-alternatives --config x-terminal-emulator`. Chi tiết:
+[packaging/debian/README.md](packaging/debian/README.md). Cả hai gói chép file bằng `packaging/install-tree.sh`.
 
 macOS: rust và Xcode (không cần bộ Metal của Xcode: GPUI biên dịch shader lúc chạy).
 `packaging/macos/install.sh` dựng bản release và cài **Tre Term.app** vào /Applications (Spotlight,
