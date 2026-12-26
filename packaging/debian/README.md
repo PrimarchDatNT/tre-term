@@ -67,3 +67,18 @@ sudo apt purge tre-term
   backend đã chọn.
 - **Trang man:** `man tre-term` (gói Arch không có), cũng là `man x-terminal-emulator` khi tre-term được
   chọn.
+
+## Đã thử (2026-12-26)
+
+Máy ảo Debian 13 GNOME sạch (task-gnome-desktop, GPU ảo không có driver: Mesa vẽ bằng CPU), cài cùng
+`tre-desktop`:
+
+- GNOME: tre-term mở từ ô tìm kiếm hay `tre-term -T TÊN -e LỆNH`, có thanh tiêu đề tự vẽ (kéo, nhấp đúp
+  phóng to / trả lại, kéo góc đổi cỡ, nút đóng); `x-terminal-emulator` vẫn là GNOME Terminal (ưu tiên 40,
+  tre-term 20), `org.gnome.desktop.default-applications.terminal` trỏ tới nó. GNOME 48 không có phím
+  Ctrl+Alt+T mở terminal. Ô tìm kiếm của GNOME hiện hai mục "Terminal" (tre-term và GNOME Terminal).
+- Phiên TRE: Super+Enter và Ctrl+Alt+T mở tre-term, khung do TRE vẽ như trên Arch.
+- GPUI chọn Vulkan (lavapipe của `mesa-vulkan-drivers` trên máy ảo này; máy thật có GPU Intel / AMD thì
+  driver Vulkan của GPU đó), trộn hai nguồn màu được nên chữ khử răng cưa theo điểm ảnh con. Chữ chỉ đọc
+  bốn tệp trong `/usr/share/fonts/truetype/tre-term/` (`/proc/PID/maps`); emoji lấy từ Noto Color Emoji.
+- Gõ chữ, chữ tiếng Việt có dấu, đậm / nghiêng, 16 màu hiện đúng.
