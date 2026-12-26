@@ -46,7 +46,7 @@ sudo apt purge tre-term
 - **Font:** Debian không có gói RobotoMono Nerd Font, nên gói đóng kèm bốn kiểu tre-term dùng (Medium,
   Bold và hai bản nghiêng; bản phát hành nerd-fonts v3.5.1, từng byte như gói `ttf-roboto-mono-nerd` của
   Arch) ở `/usr/share/fonts/truetype/tre-term/`. Không trùng tệp nào với `tre-desktop` (gói đó đóng bản
-  *Propo* ở `/usr/share/fonts/truetype/tre/`), cài chung được. tre-term dựng với `TRE_TERM_FONT_DIR` trỏ
+  *Propo* ở `/usr/share/fonts/truetype/tre/`), cài chung được. tre-term dựng với `TRE_TERM_FONT_PATHS` trỏ
   tới thư mục này nên luôn chọn các tệp đó trước mọi font cùng tên khác (bản người dùng tự cài, bản của
   gói khác): chữ vẽ ra y như trên Arch, từng điểm ảnh (`tests/render.rs`).
 - **Thiết lập chữ của máy không đổi được chữ:** GPUI không đọc thiết lập chữ của fontconfig (`/etc/fonts`:
@@ -76,7 +76,8 @@ Máy ảo Debian 13 GNOME sạch (task-gnome-desktop, GPU ảo không có driver
 - GNOME: tre-term mở từ ô tìm kiếm hay `tre-term -T TÊN -e LỆNH`, có thanh tiêu đề tự vẽ (kéo, nhấp đúp
   phóng to / trả lại, kéo góc đổi cỡ, nút đóng); `x-terminal-emulator` vẫn là GNOME Terminal (ưu tiên 40,
   tre-term 20), `org.gnome.desktop.default-applications.terminal` trỏ tới nó. GNOME 48 không có phím
-  Ctrl+Alt+T mở terminal. Ô tìm kiếm của GNOME hiện hai mục "Terminal" (tre-term và GNOME Terminal).
+  Ctrl+Alt+T mở terminal. tre-term hiện tên **Tre Term** (trước 2026-12-26 là "Terminal", trùng tên
+  GNOME Terminal trong ô tìm kiếm); gõ "terminal" vẫn ra (GenericName, Keywords).
 - Phiên TRE: Super+Enter và Ctrl+Alt+T mở tre-term, khung do TRE vẽ như trên Arch.
 - GPUI chọn Vulkan (lavapipe của `mesa-vulkan-drivers` trên máy ảo này; máy thật có GPU Intel / AMD thì
   driver Vulkan của GPU đó), trộn hai nguồn màu được nên chữ khử răng cưa theo điểm ảnh con. Chữ chỉ đọc

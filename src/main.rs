@@ -35,6 +35,10 @@ use crate::{
     view::TerminalView,
 };
 
+/// Tên hiện ra (menu ứng dụng qua tre-term.desktop, tiêu đề cửa sổ khi chương trình chưa đặt tên, thông
+/// báo). Mã app, lớp cửa sổ, tên chương trình, tên biểu tượng vẫn là `tre-term`.
+pub const DISPLAY_NAME: &str = "Tre Term";
+
 /// Đủ để một thông báo vừa gửi ra khỏi tiến trình (đo được 1–3 ms). GPUI chờ việc lúc thoát nhiều nhất 200 ms.
 const NOTICE_TIME: Duration = Duration::from_millis(150);
 
@@ -107,7 +111,7 @@ fn open_window(config: Rc<Config>, launch: &Launch, cx: &mut App) {
         }
     };
     let bounds = Bounds::centered(None, size(px(1000.), px(640.)), cx);
-    let title = launch.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "Terminal".into());
+    let title = launch.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| DISPLAY_NAME.into());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
@@ -182,15 +186,15 @@ fn init_log() {
     }
 }
 
-/// Thư mục font đóng kèm gói, đặt lúc dựng bằng biến `TRE_TERM_FONT_DIR` (gói Debian: RobotoMono Nerd
-/// Font trong /usr/share/fonts/truetype/tre-term). Font ở đó đứng trước mọi font khác khi chọn theo họ,
-/// nên bản cùng tên người dùng tự cài (~/.local/share/fonts) hay bản khác của distro không thay được
-/// nó: chữ vẽ ra giống hệt trên Arch (cùng tệp font). Gói Arch không đặt: font là gói
-/// ttf-roboto-mono-nerd của distro.
+/// Tệp font của gói, đặt lúc dựng bằng biến `TRE_TERM_FONT_PATHS` (đường dẫn cách nhau bằng `:`, mỗi cái
+/// là một tệp hay một thư mục): gói Arch kê các tệp của gói ttf-roboto-mono-nerd, gói Debian thư mục
+/// /usr/share/fonts/truetype/tre-term (RobotoMono Nerd Font đóng kèm). Các tệp đó đứng trước mọi font
+/// khác khi chọn theo họ, nên bản cùng tên người dùng tự cài (~/.local/share/fonts) hay của gói khác
+/// không thay được chúng: chữ vẽ ra như nhau trên mọi máy (cùng tệp font).
 fn prefer_bundled_fonts() {
     #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(dir) = option_env!("TRE_TERM_FONT_DIR").filter(|d| !d.is_empty()) {
-        fontdb::prefer_font_dirs(vec![dir.into()]);
+    if let Some(list) = option_env!("TRE_TERM_FONT_PATHS") {
+        fontdb::prefer_font_paths(list);
     }
 }
 
@@ -223,7 +227,7 @@ fn main() -> ExitCode {
         view::bind_keys(cx);
         input::bind_keys(cx);
         // Tên hiện trên thông báo (chuông, lệnh chạy xong).
-        cx.set_app_identity("tre-term", "tre-term");
+        cx.set_app_identity("tre-term", DISPLAY_NAME);
         // Bấm vào thông báo: đưa cửa sổ gửi nó ra trước.
         cx.on_system_notification_response(|response, cx| {
             let Some(id) = view::window_of_tag(&response.tag) else { return };

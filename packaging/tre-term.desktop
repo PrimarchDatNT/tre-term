@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Terminal
+Name=Tre Term
 GenericName=Terminal
 Comment=TRE terminal: Zed's text rendering, your Zed terminal font and colors
 Exec=tre-term

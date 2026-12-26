@@ -7,7 +7,7 @@
 //!
 //! In ra mã băm của từng ảnh; `TRE_TERM_RENDER_OUT=THƯ_MỤC` ghi thêm ảnh (PGM xám, PPM cho kiểu tô
 //! theo điểm ảnh con) để so giữa hai máy, và khi đó thiếu font là lỗi chứ không bỏ qua. Như tre-term,
-//! font trong thư mục `TRE_TERM_FONT_DIR` (đặt lúc dựng, gói Debian) đứng trước font cùng tên khác.
+//! các tệp font trong `TRE_TERM_FONT_PATHS` (đặt lúc dựng gói) đứng trước font cùng tên khác.
 
 use gpui::{
     Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X, font,
@@ -119,8 +119,8 @@ fn round_half_toward_zero(value: f32) -> f32 {
 fn text_pixels_do_not_depend_on_the_distro() {
     let out = std::env::var_os("TRE_TERM_RENDER_OUT").map(std::path::PathBuf::from);
     #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(dir) = option_env!("TRE_TERM_FONT_DIR").filter(|d| !d.is_empty()) {
-        fontdb::prefer_font_dirs(vec![dir.into()]);
+    if let Some(list) = option_env!("TRE_TERM_FONT_PATHS") {
+        fontdb::prefer_font_paths(list);
     }
     // Như gpui_linux (LinuxPlatform::new).
     let system = CosmicTextSystem::new("IBM Plex Sans");

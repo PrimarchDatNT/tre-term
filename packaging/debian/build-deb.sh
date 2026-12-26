@@ -16,7 +16,7 @@
 #   vào /usr/share/doc/tre-term/copyright);
 # - font RobotoMono Nerd Font (Debian không có gói): bốn kiểu tre-term dùng, cùng bản phát hành với gói
 #   ttf-roboto-mono-nerd của Arch (từng byte như nhau), ở /usr/share/fonts/truetype/tre-term; tre-term
-#   dựng với TRE_TERM_FONT_DIR trỏ tới đó nên chọn bản này trước mọi bản cùng tên khác;
+#   dựng với TRE_TERM_FONT_PATHS trỏ tới đó nên chọn bản này trước mọi bản cùng tên khác;
 # - Depends tính bằng dpkg-shlibdeps, thêm các thư viện GPUI nạp lúc chạy (dlopen); postinst đăng ký
 #   x-terminal-emulator (ưu tiên 20, dưới GNOME Terminal / Console);
 # - đóng gói bằng dpkg-deb --root-owner-group, rồi chạy lintian.
@@ -120,7 +120,7 @@ container() {
     echo "== cargo build"
     export CARGO_TARGET_DIR="$src/target"
     # tre-term chọn font trong thư mục này trước mọi font cùng tên khác (main.rs: prefer_bundled_fonts).
-    export TRE_TERM_FONT_DIR="/$FONTDIR"
+    export TRE_TERM_FONT_PATHS="/$FONTDIR"
     cargo build --release --locked
 
     if [ "$check" = --check ]; then

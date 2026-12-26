@@ -1,6 +1,7 @@
 # tre-term
 
-Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó): lõi
+Terminal của [TRE](https://github.com/PrimarchDatNT/linux_distro) (`Super+Enter` mở nó), tên hiện trong menu
+ứng dụng là **Tre Term** (chương trình, mã app và biểu tượng vẫn là `tre-term`): lõi
 alacritty_terminal và bộ giao diện GPUI đúng bản Zed 1.31 dùng, phần vẽ chép theo terminal của Zed
 (gom các ô cùng kiểu chữ rồi dàn chữ với bề rộng ô cố định, ký tự khối vẽ bằng hình chữ nhật cho
 liền, vùng chọn bo góc, con trỏ như editor của Zed, chừa một ô bên trái), nên chữ ra giống terminal
@@ -127,9 +128,10 @@ Patch thứ năm là `vendor/fontdb`: fontdb gốc lúc khởi động mở hế
 độ đậm, kiểu chữ. Trên ổ cứng cơ với hơn nghìn font, lần mở đầu tiên sau khi bật máy mất cả nửa phút và
 đọc gần 800 MB. Bản sửa (`src/fc_list.rs`) lấy danh sách đó từ cache của fontconfig qua `fc-list` (vài
 chục ms, kể cả khi cache lạnh chỉ khoảng 2 giây); không có `fc-list` thì quét như cũ. File font chỉ được
-mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó. Gói Debian đóng kèm
-RobotoMono Nerd Font và dựng với `TRE_TERM_FONT_DIR` trỏ tới thư mục font của gói: `prefer_font_dirs` đưa
-các font ở đó lên trước, nên bản cùng tên khác (người dùng tự cài, gói khác) không thay được nó.
+mở khi thật sự vẽ chữ bằng nó. Khác fontdb ở vài chỗ nhỏ, ghi trong file đó. Gói dựng với
+`TRE_TERM_FONT_PATHS` kê các tệp font của gói (Arch: các tệp của ttf-roboto-mono-nerd, lấy bằng
+`pacman -Qlq` lúc dựng; Debian: thư mục RobotoMono Nerd Font đóng kèm): `prefer_font_paths` đưa các tệp đó
+lên trước, nên bản cùng tên khác (người dùng tự cài, gói khác) không thay được chúng.
 `tests/render.rs` vẽ chữ theo đúng đường của GPUI trên CPU và in mã băm từng ảnh, để so từng điểm ảnh giữa
 hai máy (`TRE_TERM_RENDER_OUT=THƯ_MỤC` ghi thêm ảnh).
 
