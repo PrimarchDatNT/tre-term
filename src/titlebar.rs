@@ -26,6 +26,11 @@ const ICON_MAXIMIZE: &str = "\u{eab9}";
 const ICON_MINIMIZE: &str = "\u{eaba}";
 const ICON_RESTORE: &str = "\u{eabb}";
 
+thread_local! {
+    /// Đang giữ chuột trái trên thanh tiêu đề (chưa kéo).
+    static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Bọc nội dung cửa sổ trong khung tự vẽ nếu compositor cần.
 pub fn frame(content: AnyElement, title: SharedString, palette: &Palette, window: &mut Window, cx: &App) -> AnyElement {
     let Decorations::Client { tiling } = window.window_decorations() else {
@@ -65,11 +70,19 @@ pub fn frame(content: AnyElement, title: SharedString, palette: &Palette, window
                 .bg(bar)
                 .border_b_1()
                 .border_color(line)
-                .on_mouse_down(MouseButton::Left, |event, window, _| {
-                    if event.click_count == 2 {
-                        window.zoom_window();
-                    } else {
+                // Như thanh tiêu đề của Zed: bấm rồi kéo mới giao việc di chuyển cho compositor (giao ngay lúc bấm
+                // thì compositor giữ chuột, không còn nhận ra nhấp đúp).
+                .on_mouse_down(MouseButton::Left, |_, _, _| PRESSED.set(true))
+                .on_mouse_up(MouseButton::Left, |_, _, _| PRESSED.set(false))
+                .on_mouse_down_out(|_, _, _| PRESSED.set(false))
+                .on_mouse_move(|_, window, _| {
+                    if PRESSED.replace(false) {
                         window.start_window_move();
+                    }
+                })
+                .on_click(|event, window, _| {
+                    if event.click_count() == 2 {
+                        window.zoom_window();
                     }
                 })
                 .on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
