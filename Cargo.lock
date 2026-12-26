@@ -5022,9 +5022,11 @@ name = "tre-term"
 version = "0.7.5"
 dependencies = [
  "alacritty_terminal",
+ "fontdb 0.23.0",
  "futures",
  "gpui",
  "gpui_platform",
+ "gpui_wgpu",
  "libc",
  "log",
  "memchr",

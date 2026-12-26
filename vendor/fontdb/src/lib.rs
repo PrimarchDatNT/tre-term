@@ -83,6 +83,18 @@ use tinyvec::TinyVec;
 ))]
 mod fc_list;
 
+/// tre-term: font trong các thư mục `dirs` (font đóng kèm gói) đứng trước mọi font khác trong
+/// `Database::load_system_fonts`, để bản đóng kèm thắng bản cùng tên của distro hay của người dùng. Gọi
+/// trước lần nạp font đầu tiên; chỉ lần gọi đầu có tác dụng.
+#[cfg(all(
+    unix,
+    feature = "fs",
+    not(any(target_os = "macos", target_os = "android"))
+))]
+pub fn prefer_font_dirs(dirs: std::vec::Vec<std::path::PathBuf>) {
+    fc_list::set_preferred(dirs);
+}
+
 /// A unique per database face ID.
 ///
 /// Since `Database` is not global/unique, we cannot guarantee that a specific ID
@@ -475,13 +487,19 @@ impl Database {
             // mất ~2 giây thay vì ~34 giây). Không có fc-list thì quét file như fontdb gốc.
             #[cfg(feature = "fs")]
             {
-                if let Some(faces) = fc_list::query() {
+                if let Some(mut faces) = fc_list::query() {
+                    fc_list::put_preferred_first(&mut faces, fc_list::preferred());
                     for (face, axis) in faces {
                         let id = self.push_face_info(face);
                         self.weight_axes.insert(id, axis);
                     }
                     return;
                 }
+            }
+
+            // Không có fc-list: nạp thư mục ưu tiên trước (bản cùng tên nạp sau thì thua).
+            for dir in fc_list::preferred() {
+                self.load_fonts_dir(dir);
             }
 
             #[cfg(feature = "fontconfig")]

@@ -270,11 +270,13 @@ enum Internal {
     Options(Box<TermConfig>),
 }
 
-/// Lệnh chạy trong terminal (mặc định: shell của người dùng) và thư mục bắt đầu.
+/// Lệnh chạy trong terminal (mặc định: shell của người dùng), thư mục bắt đầu và tên cửa sổ.
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     pub command: Option<(String, Vec<String>)>,
     pub working_directory: Option<PathBuf>,
+    /// Tên cửa sổ khi chương trình trong terminal chưa đặt tên nào (`-T`), như xterm.
+    pub title: Option<String>,
 }
 
 pub struct Terminal {
@@ -283,6 +285,8 @@ pub struct Terminal {
     events: VecDeque<Internal>,
     pub content: Content,
     pub title: Option<String>,
+    /// Tên cửa sổ của `-T`: dùng khi chương trình chưa đặt tên, hay đặt lại tên mặc định.
+    default_title: Option<String>,
     pub palette: Palette,
     pub exited: bool,
     selecting: bool,
@@ -317,6 +321,7 @@ pub struct Spawned {
     pid: u32,
     master: Option<File>,
     command_log: SharedLog,
+    title: Option<String>,
 }
 
 impl Spawned {
@@ -364,7 +369,7 @@ impl Spawned {
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
-        Ok(Spawned { term, notifier, rx, pid, master, command_log })
+        Ok(Spawned { term, notifier, rx, pid, master, command_log, title: launch.title.clone() })
     }
 }
 
@@ -388,7 +393,7 @@ fn term_config(config: &Config) -> TermConfig {
 
 impl Terminal {
     pub fn new(spawned: Spawned, config: &Config, palette: Palette, cx: &mut Context<Self>) -> Self {
-        let Spawned { term, notifier, mut rx, pid, master, command_log } = spawned;
+        let Spawned { term, notifier, mut rx, pid, master, command_log, title } = spawned;
         // Gom các sự kiện tới cùng lúc (Zed cũng gom như vậy) rồi xử lý trên luồng giao diện.
         cx.spawn(async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -419,7 +424,8 @@ impl Terminal {
             notifier,
             events: VecDeque::new(),
             content: Content::default(),
-            title: None,
+            title: title.clone(),
+            default_title: title,
             palette,
             exited: false,
             selecting: false,
@@ -684,7 +690,7 @@ impl Terminal {
                 cx.emit(TermEvent::TitleChanged);
             }
             AlacEvent::ResetTitle => {
-                self.title = None;
+                self.title = self.default_title.clone();
                 cx.emit(TermEvent::TitleChanged);
             }
             AlacEvent::ClipboardStore(_, data) => {
@@ -1508,7 +1514,7 @@ mod tests {
     fn terminal(script: &str, cx: &mut App) -> Entity<Terminal> {
         let config = Config::load();
         let command = Some(("bash".into(), vec!["-c".into(), script.into()]));
-        let spawned = Spawned::new(&config, &Launch { command, working_directory: None }).unwrap();
+        let spawned = Spawned::new(&config, &Launch { command, ..Launch::default() }).unwrap();
         cx.new(|cx| Terminal::new(spawned, &config, config.dark.clone(), cx))
     }
 

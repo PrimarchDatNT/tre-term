@@ -28,9 +28,16 @@ memchr = "2"
 # Ô nhập chữ (thanh tìm kiếm): đi theo cụm ký tự, như ví dụ input của GPUI.
 unicode-segmentation = "1"
 
+# Linux: đưa font đóng kèm gói lên trước font cùng tên khác (main.rs, vendor/fontdb). Cùng bản 0.23 GPUI
+# dùng qua cosmic-text (bản vá trong vendor/).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+fontdb = "0.23"
+
 [dev-dependencies]
 # tests/hinting.rs: tô glyph bằng swash (bản vendor) như GPUI trên Linux.
 swash = "0.2"
+# tests/render.rs: bộ chữ GPUI dùng trên Linux (cosmic-text), để vẽ chữ không cần GPU.
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", features = ["font-kit"] }
 
 # macOS: font-kit (không có thì GPUI trên macOS không vẽ chữ nào, chỉ báo một dòng log mức warn) và
 # runtime_shaders để GPUI biên dịch shader Metal lúc chạy (dựng không cần bộ Metal của Xcode); wayland / x11

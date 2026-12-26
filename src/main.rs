@@ -18,6 +18,7 @@ mod mouse;
 mod panel;
 mod settings;
 mod term;
+mod titlebar;
 mod view;
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, time::Duration};
@@ -37,7 +38,7 @@ use crate::{
 /// Đủ để một thông báo vừa gửi ra khỏi tiến trình (đo được 1–3 ms). GPUI chờ việc lúc thoát nhiều nhất 200 ms.
 const NOTICE_TIME: Duration = Duration::from_millis(150);
 
-const USAGE: &str = "Cách dùng: tre-term [-d|--working-directory THƯ_MỤC] [-e|--command LỆNH [THAM_SỐ...]]
+const USAGE: &str = "Cách dùng: tre-term [-d|--working-directory THƯ_MỤC] [-T|--title TÊN] [-e|--command LỆNH [THAM_SỐ...]]
 
 Mở terminal chạy shell của bạn (hoặc LỆNH). Font, cỡ chữ và màu lấy từ profile Konsole mặc định hay
 ~/.config/zed/settings.json, đổi được trong bảng Settings (Ctrl+,), lưu ở ~/.config/tre-term/settings.json.
@@ -67,12 +68,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Launch>, 
             "-d" | "--working-directory" | "--workdir" => {
                 launch.working_directory = Some(args.next().ok_or("thiếu thư mục")?.into());
             }
+            // Tên cửa sổ, như `xterm -T` (Debian đòi ở mọi x-terminal-emulator); chương trình chạy trong
+            // terminal vẫn đổi được tên bằng mã điều khiển.
+            "-T" | "--title" => {
+                launch.title = Some(args.next().ok_or("thiếu tên cửa sổ sau -T")?);
+            }
             other => {
                 if let Some(dir) = other
                     .strip_prefix("--working-directory=")
                     .or_else(|| other.strip_prefix("--workdir="))
                 {
                     launch.working_directory = Some(dir.into());
+                } else if let Some(title) = other.strip_prefix("--title=") {
+                    launch.title = Some(title.into());
                 } else {
                     return Err(format!("không hiểu tham số {other:?}\n\n{USAGE}"));
                 }
@@ -99,9 +107,10 @@ fn open_window(config: Rc<Config>, launch: &Launch, cx: &mut App) {
         }
     };
     let bounds = Bounds::centered(None, size(px(1000.), px(640.)), cx);
+    let title = launch.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "Terminal".into());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("Terminal".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
         app_id: Some("tre-term".into()),
         window_decorations: Some(WindowDecorations::Server),
         window_background: WindowBackgroundAppearance::Opaque,
@@ -173,8 +182,21 @@ fn init_log() {
     }
 }
 
+/// Thư mục font đóng kèm gói, đặt lúc dựng bằng biến `TRE_TERM_FONT_DIR` (gói Debian: RobotoMono Nerd
+/// Font trong /usr/share/fonts/truetype/tre-term). Font ở đó đứng trước mọi font khác khi chọn theo họ,
+/// nên bản cùng tên người dùng tự cài (~/.local/share/fonts) hay bản khác của distro không thay được
+/// nó: chữ vẽ ra giống hệt trên Arch (cùng tệp font). Gói Arch không đặt: font là gói
+/// ttf-roboto-mono-nerd của distro.
+fn prefer_bundled_fonts() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(dir) = option_env!("TRE_TERM_FONT_DIR").filter(|d| !d.is_empty()) {
+        fontdb::prefer_font_dirs(vec![dir.into()]);
+    }
+}
+
 fn main() -> ExitCode {
     gpu_hint::apply();
+    prefer_bundled_fonts();
     init_log();
     let launch = match parse_args(std::env::args().skip(1)) {
         Ok(Some(launch)) => launch,
@@ -266,6 +288,17 @@ mod tests {
         let launch = args(&["-d", "/tmp", "-e", "htop", "-d", "5"]).unwrap().unwrap();
         assert_eq!(launch.working_directory, Some(PathBuf::from("/tmp")));
         assert_eq!(launch.command, Some(("htop".to_string(), vec!["-d".to_string(), "5".to_string()])));
+    }
+
+    #[test]
+    fn title_flag_like_xterm() {
+        // Như Debian gọi x-terminal-emulator: -T trước -e; -T sau -e là tham số của lệnh.
+        let launch = args(&["-T", "Cập nhật", "-e", "sh", "-c", "apt list -T"]).unwrap().unwrap();
+        assert_eq!(launch.title.as_deref(), Some("Cập nhật"));
+        assert_eq!(launch.command, Some(("sh".to_string(), vec!["-c".to_string(), "apt list -T".to_string()])));
+        assert_eq!(args(&["--title=htop"]).unwrap().unwrap().title.as_deref(), Some("htop"));
+        assert!(args(&["-T"]).is_err());
+        assert_eq!(args(&[]).unwrap().unwrap().title, None);
     }
 
     #[test]

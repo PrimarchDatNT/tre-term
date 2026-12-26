@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::string::{String, ToString};
+use std::sync::OnceLock;
 use std::vec::Vec;
 
 use crate::{FaceInfo, Language, Source, Stretch, Style, Weight, ID};
@@ -40,6 +41,31 @@ pub(crate) fn query() -> Option<Vec<FcFace>> {
     } else {
         Some(faces)
     }
+}
+
+/// Thư mục font của chính chương trình (font đóng kèm gói), xem [`crate::prefer_font_dirs`].
+static PREFERRED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+pub(crate) fn set_preferred(dirs: Vec<PathBuf>) {
+    let _ = PREFERRED.set(dirs);
+}
+
+pub(crate) fn preferred() -> &'static [PathBuf] {
+    PREFERRED.get().map_or(&[], Vec::as_slice)
+}
+
+/// Đưa face của các file nằm trong `dirs` lên trước, giữ nguyên thứ tự còn lại. Chọn font theo họ, độ
+/// đậm, kiểu nghiêng thì face đứng trước thắng khi hai face giống nhau, nên bản font đóng kèm thắng
+/// bản cùng tên người dùng tự cài (~/.local/share/fonts) hay bản khác của distro.
+pub(crate) fn put_preferred_first(faces: &mut [FcFace], dirs: &[PathBuf]) {
+    if dirs.is_empty() {
+        return;
+    }
+    let inside = |face: &FcFace| match &face.0.source {
+        Source::File(path) => dirs.iter().any(|dir| path.starts_with(dir)),
+        _ => false,
+    };
+    faces.sort_by_key(|face| !inside(face));
 }
 
 /// Đọc kết quả của `fc-list --format FORMAT`. Như fontdb: chỉ file TrueType/OpenType, mỗi face
@@ -266,6 +292,34 @@ mod tests {
 
     fn infos(text: &str) -> Vec<FaceInfo> {
         parse(text).into_iter().map(|(f, _)| f).collect()
+    }
+
+    #[test]
+    fn bundled_fonts_come_before_copies_with_the_same_name() {
+        let text = "\
+/home/u/.local/share/fonts/RobotoMonoNerdFont-Medium.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Md\t0\t100\t100\t100\tFalse
+/usr/share/fonts/TTF/Hack-Regular.ttf\t0\tHack\ten\tHack-Regular\t0\t80\t100\t100\tFalse
+/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Medium.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Md\t0\t100\t100\t100\tFalse
+/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf\t0\tRobotoMono Nerd Font\ten\tRobotoMonoNF-Bd\t0\t200\t100\t100\tFalse
+";
+        let path = |f: &FcFace| match &f.0.source {
+            Source::File(p) => p.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
+        let mut faces = parse(text);
+        put_preferred_first(&mut faces, &[]);
+        assert!(path(&faces[0]).starts_with("/home"), "không có thư mục ưu tiên: giữ thứ tự của fontconfig");
+        put_preferred_first(&mut faces, &[PathBuf::from("/usr/share/fonts/truetype/tre-term")]);
+        let order: Vec<String> = faces.iter().map(path).collect();
+        assert_eq!(
+            order,
+            [
+                "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Medium.ttf",
+                "/usr/share/fonts/truetype/tre-term/RobotoMonoNerdFont-Bold.ttf",
+                "/home/u/.local/share/fonts/RobotoMonoNerdFont-Medium.ttf",
+                "/usr/share/fonts/TTF/Hack-Regular.ttf",
+            ]
+        );
     }
 
     #[test]
