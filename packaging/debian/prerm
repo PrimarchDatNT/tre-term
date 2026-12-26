@@ -1,0 +1,7 @@
+#!/bin/sh
+# prerm của gói tre-term (Debian): bỏ tre-term khỏi danh sách x-terminal-emulator (postinst đăng ký).
+set -e
+
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    update-alternatives --remove x-terminal-emulator /usr/bin/tre-term
+fi

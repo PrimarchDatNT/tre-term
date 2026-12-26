@@ -1,0 +1,55 @@
+.\" Trang man của tre-term (gói Debian; x-terminal-emulator.1.gz trỏ tới đây).
+.TH TRE-TERM 1 "2026-12-26" "tre-term" "User Commands"
+.SH NAME
+tre-term \- terminal of the TRE desktop (alacritty_terminal core, Zed's GPUI renderer)
+.SH SYNOPSIS
+.B tre-term
+.RB [ \-d | \-\-working\-directory
+.IR DIR ]
+.RB [ \-T | \-\-title
+.IR TITLE ]
+.RB [ \-e | \-\-command
+.IR COMMAND " [" ARG ...]]
+.SH DESCRIPTION
+.B tre-term
+opens a terminal window running your login shell (\fB$SHELL\fR), or
+.I COMMAND
+when given. Font, size and colors come from the default Konsole profile or from the
+\fBterminal\fR and \fBtheme\fR parts of \fI~/.config/zed/settings.json\fR when they exist;
+otherwise the bundled RobotoMono Nerd Font Medium 15.33 px with the Frog Green colors.
+The settings panel (\fBCtrl+,\fR) overrides them and saves to
+\fI~/.config/tre-term/settings.json\fR.
+.SH OPTIONS
+.TP
+.BR \-e ", " \-x ", " \-\-command " " \fICOMMAND\fR " [" \fIARG\fR ...]
+Run \fICOMMAND\fR with the remaining arguments instead of the shell, without a shell in between
+(as \fBexecvp\fR(3)). Every argument after \fICOMMAND\fR belongs to it, so this option comes last.
+.TP
+.BR \-T ", " \-\-title " " \fITITLE\fR
+Window title while the program in the terminal has not set one.
+.TP
+.BR \-d ", " \-\-working\-directory " " \fIDIR\fR
+Start in \fIDIR\fR (default: the current directory, or the home directory when it is \fI/\fR).
+.TP
+.BR \-h ", " \-\-help
+Show usage and key bindings.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH KEYS
+Ctrl+Shift+C / Ctrl+Shift+V copy / paste, Ctrl+Shift+A select all, Ctrl+Shift+F search,
+Ctrl+Shift+L clear, Shift+PgUp / PgDn / Home / End scroll, Ctrl+= / Ctrl+\- / Ctrl+0 font size,
+Ctrl+Shift+N new window, Ctrl+Shift+W close, Ctrl+, settings; right click opens the menu.
+.SH ENVIRONMENT
+.TP
+.B RUST_LOG
+Log level on standard error (default: errors only); \fBinfo\fR shows the GPU and backend
+(Vulkan or OpenGL) GPUI picked.
+.SH FILES
+.TP
+.I /usr/share/fonts/truetype/tre-term/
+RobotoMono Nerd Font as shipped with the package; tre-term prefers these files over any other
+copy of the same family.
+.SH SEE ALSO
+.BR x-terminal-emulator (1),
+.BR update-alternatives (1)
