@@ -38,14 +38,6 @@ check() {
 
 package() {
   _root
-  install -Dm755 "$srcdir/target/release/tre-term" "$pkgdir/usr/bin/tre-term"
-  install -Dm644 packaging/tre-term.desktop "$pkgdir/usr/share/applications/tre-term.desktop"
-  # icon (vẽ bằng tools/app-icon.py), mọi cỡ trong hicolor
-  local f
-  for f in packaging/icons/hicolor/*/apps/tre-term.png; do
-    install -Dm644 "$f" "$pkgdir/usr/share/icons/${f#packaging/icons/}"
-  done
-  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 themes/LICENSE-themes "$pkgdir/usr/share/licenses/$pkgname/LICENSE-themes"
+  # Chép file (chung với gói Debian): packaging/install-tree.sh.
+  SRCDIR="$srcdir" packaging/install-tree.sh "$pkgdir"
 }
