@@ -2,11 +2,11 @@
 //! cửa sổ Wayland không có thanh tiêu đề nào): thanh tiêu đề có tên cửa sổ và các nút theo
 //! `button-layout` của máy (GNOME mặc định chỉ có nút đóng), kéo để di chuyển, nhấp đúp để phóng to,
 //! chuột phải mở menu cửa sổ của compositor, mép cửa sổ để đổi cỡ. Compositor tự vẽ khung (TRE, KWin,
-//! sway, X11) thì `frame` trả lại nguyên nội dung, cửa sổ như trước.
+//! sway, X11) hay cửa sổ đang toàn màn hình thì `frame` trả lại nguyên nội dung, cửa sổ như trước.
 
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, FontWeight, Hsla, MouseButton, Pixels, ResizeEdge, SharedString, Tiling,
-    Window, WindowButton, WindowButtonLayout, div, prelude::*, px,
+    AnyElement, App, CursorStyle, Decorations, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, ResizeEdge,
+    SharedString, Tiling, Window, WindowButton, WindowButtonLayout, div, prelude::*, px,
 };
 
 use crate::{config::Palette, view::mix};
@@ -31,11 +31,23 @@ thread_local! {
     static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Bọc nội dung cửa sổ trong khung tự vẽ nếu compositor cần.
-pub fn frame(content: AnyElement, title: SharedString, palette: &Palette, window: &mut Window, cx: &App) -> AnyElement {
+/// Bọc nội dung cửa sổ trong khung tự vẽ nếu compositor cần. `on_press`: có nút chuột nào bấm xuống thanh
+/// tiêu đề (menu chuột phải của terminal chỉ phủ nội dung, nên phải được báo để đóng).
+pub fn frame(
+    content: AnyElement,
+    title: SharedString,
+    palette: &Palette,
+    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &App,
+) -> AnyElement {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return content;
     };
+    // Toàn màn hình: không thanh tiêu đề, không mép đổi cỡ.
+    if window.is_fullscreen() {
+        return content;
+    }
     // Không có bóng trong suốt quanh cửa sổ: hình học cửa sổ là cả bề mặt.
     window.set_client_inset(px(0.));
     let bar = mix(palette.background, palette.foreground, 0.07);
@@ -70,6 +82,9 @@ pub fn frame(content: AnyElement, title: SharedString, palette: &Palette, window
                 .bg(bar)
                 .border_b_1()
                 .border_color(line)
+                // Capture: nút cửa sổ chặn cú bấm không cho lan lên, vẫn phải báo. Phần thanh bị menu che
+                // thì không tính (menu chặn chuột).
+                .capture_any_mouse_down(on_press)
                 // Như thanh tiêu đề của Zed: bấm rồi kéo mới giao việc di chuyển cho compositor (giao ngay lúc bấm
                 // thì compositor giữ chuột, không còn nhận ra nhấp đúp).
                 .on_mouse_down(MouseButton::Left, |_, _, _| PRESSED.set(true))
@@ -149,18 +164,19 @@ fn resize_handles(tiling: Tiling) -> Vec<AnyElement> {
         if !open {
             continue;
         }
-        let d = div().absolute().occlude();
+        let d = div().absolute();
         let d = match edge {
-            ResizeEdge::Top => d.top_0().left(CORNER).right(CORNER).h(EDGE),
-            ResizeEdge::Bottom => d.bottom_0().left(CORNER).right(CORNER).h(EDGE),
-            ResizeEdge::Left => d.left_0().top(CORNER).bottom(CORNER).w(EDGE),
-            ResizeEdge::Right => d.right_0().top(CORNER).bottom(CORNER).w(EDGE),
+            ResizeEdge::Top => d.occlude().top_0().left(CORNER).right(CORNER).h(EDGE),
+            ResizeEdge::Bottom => d.occlude().bottom_0().left(CORNER).right(CORNER).h(EDGE),
+            ResizeEdge::Left => d.occlude().left_0().top(CORNER).bottom(CORNER).w(EDGE),
+            ResizeEdge::Right => d.occlude().right_0().top(CORNER).bottom(CORNER).w(EDGE),
             ResizeEdge::TopLeft => d.top_0().left_0().size(CORNER),
             ResizeEdge::TopRight => d.top_0().right_0().size(CORNER),
             ResizeEdge::BottomLeft => d.bottom_0().left_0().size(CORNER),
             ResizeEdge::BottomRight => d.bottom_0().right_0().size(CORNER),
         };
-        // Góc chỉ là phần sát mép của ô vuông CORNER: phần trong vẫn là nội dung.
+        // Góc chỉ là phần sát mép của ô vuông CORNER: phần trong vẫn là nội dung, nên ô vuông không chặn chuột,
+        // chỉ hai dải trong `corner` chặn.
         let d = match edge {
             ResizeEdge::TopLeft | ResizeEdge::TopRight | ResizeEdge::BottomLeft | ResizeEdge::BottomRight => {
                 d.child(corner(edge))
@@ -178,7 +194,7 @@ fn resize_handles(tiling: Tiling) -> Vec<AnyElement> {
 /// Hình chữ L ở góc: hai dải dày EDGE dọc hai mép của ô góc.
 fn corner(edge: ResizeEdge) -> impl IntoElement {
     let strip = |horizontal: bool| {
-        let d = div().absolute().cursor(cursor(edge)).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        let d = div().absolute().occlude().cursor(cursor(edge)).on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             window.start_window_resize(edge);
         });
@@ -218,7 +234,71 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, point};
+
     use super::*;
+
+    /// Khung quanh một nội dung đếm số cú bấm tới được nó.
+    struct Framed {
+        presses: Rc<Cell<usize>>,
+        palette: Palette,
+    }
+
+    impl Render for Framed {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let presses = self.presses.clone();
+            let content = div()
+                .size_full()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| presses.set(presses.get() + 1))
+                .into_any_element();
+            frame(content, "t".into(), &self.palette, |_, _, _| {}, window, cx)
+        }
+    }
+
+    fn framed(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+        let presses = Rc::new(Cell::new(0));
+        let view = Framed { presses: presses.clone(), palette: crate::config::Config::load().dark };
+        let (view, cx) = cx.add_window_view(|_, _| view);
+        let window = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Tiling::default() });
+        // Cửa sổ test không tự vẽ lại khi đổi kiểu khung.
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        (presses, cx)
+    }
+
+    fn press(cx: &mut VisualTestContext, x: Pixels, y: Pixels) {
+        cx.simulate_mouse_down(point(x, y), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(x, y), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn corners_block_only_their_two_strips(cx: &mut TestAppContext) {
+        let (presses, cx) = framed(cx);
+        let size = cx.update(|window, _| window.viewport_size());
+        // Trong ô góc 14x14 nhưng ngoài hai dải 5px: vẫn là nội dung (cả hai góc dưới).
+        press(cx, px(9.), size.height - px(9.));
+        press(cx, size.width - px(9.), size.height - px(9.));
+        assert_eq!(presses.get(), 2);
+        // Trên dải đổi cỡ: nội dung không nhận.
+        press(cx, px(3.), size.height - px(9.));
+        press(cx, px(9.), size.height - px(3.));
+        assert_eq!(presses.get(), 2);
+    }
+
+    #[gpui::test]
+    fn fullscreen_is_content_alone(cx: &mut TestAppContext) {
+        let (presses, cx) = framed(cx);
+        press(cx, px(200.), px(18.));
+        assert_eq!(presses.get(), 0, "cửa sổ thường: chỗ đó là thanh tiêu đề");
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.run_until_parked();
+        press(cx, px(200.), px(18.));
+        press(cx, px(2.), px(2.));
+        assert_eq!(presses.get(), 2, "không thanh, không mép đổi cỡ");
+    }
 
     #[test]
     fn tiled_edges_are_not_resizable() {

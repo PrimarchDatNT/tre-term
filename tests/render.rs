@@ -6,7 +6,7 @@
 //! lập nào của máy.
 //!
 //! In ra mã băm của từng ảnh; `TRE_TERM_RENDER_OUT=THƯ_MỤC` ghi thêm ảnh (PGM xám, PPM cho kiểu tô
-//! theo điểm ảnh con) để so giữa hai máy, và khi đó thiếu font là lỗi chứ không bỏ qua. Như tre-term,
+//! theo điểm ảnh con) để so giữa hai máy, và khi đó thiếu font hay thiếu kiểu là lỗi chứ không bỏ qua. Như tre-term,
 //! các tệp font trong `TRE_TERM_FONT_PATHS` (đặt lúc dựng gói) đứng trước font cùng tên khác.
 
 use gpui::{
@@ -143,6 +143,11 @@ fn text_pixels_do_not_depend_on_the_distro() {
         let f = Font { weight, style, ..font(FAMILY) };
         let id = system.font_id(&f).expect("có font");
         let (got_weight, got_style) = system.font_weight_and_style(id).expect("face");
+        // Có họ font mà thiếu kiểu này thì GPUI đưa face gần nhất: bỏ qua, trừ khi đòi vẽ.
+        if out.is_none() && (got_weight, got_style) != (weight, style) {
+            eprintln!("không có kiểu {name} của {FAMILY}: bỏ qua");
+            continue;
+        }
         assert_eq!((got_weight, got_style), (weight, style), "{name}: đúng face đã đóng gói, không phải face gần nhất");
         for subpixel in [false, true] {
             let canvas = render(&system, &f, subpixel);

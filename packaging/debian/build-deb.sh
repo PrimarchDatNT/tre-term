@@ -61,8 +61,14 @@ host() {
     # Dựng image (podman nhớ từng lớp: Containerfile không đổi thì xong ngay).
     podman build -q -t "$IMAGE" -f "$here/Containerfile" "$here" >/dev/null
     # Trong container không có .git của worktree: tên người đóng gói, commit lấy ở đây.
-    local maintainer commit
-    maintainer="$(git -C "$repo" config user.name) <$(git -C "$repo" config user.email)>"
+    local maintainer commit name email
+    # `git config` thoát 1 khi chưa đặt: không để `set -e` giết script mà không nói gì.
+    name=$(git -C "$repo" config user.name) || name=TRE
+    email=$(git -C "$repo" config user.email) || {
+        email=tre@example.com
+        echo "build-deb.sh: git chưa đặt user.email, người đóng gói ghi là <$email>" >&2
+    }
+    maintainer="$name <$email>"
     commit=$(git -C "$repo" rev-parse --short HEAD)
     if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
         commit="$commit (có thay đổi chưa commit)"
@@ -138,12 +144,20 @@ container() {
         local render=/build/render-debian
         echo "== vẽ chữ (tests/render.rs), ảnh ở ~/.cache/tre-debian/tre-term/build/render-debian"
         rm -rf "$render"
-        TRE_TERM_RENDER_OUT=$render cargo test --release --locked --test render -- --nocapture 2>&1 |
-            grep -E '^render:|test result'
+        # Giữ cả log: test hỏng thì in ra để thấy lý do.
+        local log=/build/render-debian.log
+        TRE_TERM_RENDER_OUT=$render cargo test --release --locked --test render -- --nocapture >"$log" 2>&1 || {
+            local status=$?
+            cat "$log" >&2
+            return "$status"
+        }
+        grep -E '^render:|test result' "$log"
         # Bản chạy được của test vẽ chữ, để chạy lại trên máy Debian đã cài gói (test cài gói).
         local bin
         bin=$(cargo test --release --locked --no-run --test render 2>&1 | sed -n 's/.*Executable tests\/render.rs (\(.*\))$/\1/p')
         install -m755 "$bin" "$render/render-test"
+        # `cargo test` dựng đè tre-term bằng bản có gpui/test-support (dev-dependencies): trả lại bản để đóng gói.
+        cargo build --release --locked
     fi
 
     echo "== cây thư mục của gói"

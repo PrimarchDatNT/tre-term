@@ -202,6 +202,8 @@ impl TerminalView {
             }),
             // Thiết lập đổi (bảng Settings của cửa sổ này hay cửa sổ khác): áp ngay.
             cx.observe_global_in::<Shared>(window, |this, window, cx| this.config_changed(window, cx)),
+            // Thanh tiêu đề tự vẽ: `button-layout` đổi (hay portal trả về muộn) thì vẽ lại.
+            cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()),
             // Sang cửa sổ khác thì menu đóng; quay lại thì bỏ các thông báo của cửa sổ này.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && this.notified {
@@ -1075,7 +1077,8 @@ impl Render for TerminalView {
             .children(settings)
             .children(menu);
         // Compositor không vẽ khung cửa sổ (GNOME): tự vẽ thanh tiêu đề (titlebar.rs).
-        crate::titlebar::frame(body.into_any_element(), title, &palette, window, cx)
+        let close_menu = cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_menu(cx));
+        crate::titlebar::frame(body.into_any_element(), title, &palette, close_menu, window, cx)
     }
 }
 
@@ -1083,6 +1086,53 @@ impl Render for TerminalView {
 mod tests {
     use super::*;
     use crate::term::SearchStatus;
+
+    /// Cửa sổ terminal thật (chạy `cat`) với thanh tiêu đề tự vẽ, menu chuột phải mở ở `menu`.
+    #[cfg(target_os = "linux")]
+    fn window_with_menu(menu: Point<Pixels>, cx: &mut gpui::TestAppContext) -> (Entity<TerminalView>, &mut gpui::VisualTestContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(Shared::load()));
+        let config = Rc::new(Config::load());
+        let launch = crate::term::Launch { command: Some(("cat".into(), vec![])), ..Default::default() };
+        let spawned = crate::term::Spawned::new(&config, &launch).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| Terminal::new(spawned, &config, config.dark.clone(), cx));
+            TerminalView::new(terminal, config.clone(), window, cx)
+        });
+        let window = cx.update(|window, _| window.window_handle());
+        let decorations = gpui::Decorations::Client { tiling: Default::default() };
+        cx.simulate_window_decorations_change(window, decorations);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.deploy_menu(menu, cx));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn pressing_the_title_bar_closes_the_menu(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_with_menu(gpui::point(px(300.), px(200.)), cx);
+        cx.simulate_mouse_down(gpui::point(px(200.), px(18.)), MouseButton::Left, Default::default());
+        assert!(view.update(cx, |view, _| view.menu.is_none()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn pressing_the_menu_over_the_title_bar_keeps_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_with_menu(gpui::point(px(100.), px(5.)), cx);
+        cx.simulate_mouse_down(gpui::point(px(150.), px(18.)), MouseButton::Left, Default::default());
+        assert!(view.update(cx, |view, _| view.menu.is_some()));
+    }
+
+    /// Cửa sổ test không làm được `start_window_move`: tới được đó là thanh tiêu đề vẫn giao việc di chuyển.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn dragging_the_title_bar_with_a_menu_open_still_moves_the_window(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = window_with_menu(gpui::point(px(300.), px(200.)), cx);
+        cx.simulate_mouse_down(gpui::point(px(200.), px(18.)), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(gpui::point(px(220.), px(18.)), MouseButton::Left, Default::default());
+    }
 
     #[test]
     fn durations_read_naturally() {

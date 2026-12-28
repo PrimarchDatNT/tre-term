@@ -1,7 +1,7 @@
 [package]
 name = "tre-term"
 description = "Terminal của TRE: lõi alacritty_terminal và bộ giao diện GPUI của Zed 1.31"
-version = "0.7.6"
+version = "0.7.7"
 edition = "2024"
 # Có mã chép theo terminal của Zed (GPL-3.0).
 license = "GPL-3.0-or-later"
@@ -37,6 +37,8 @@ fontdb = "0.23"
 # tests/hinting.rs: tô glyph bằng swash (bản vendor) như GPUI trên Linux.
 swash = "0.2"
 # tests/render.rs: bộ chữ GPUI dùng trên Linux (cosmic-text), để vẽ chữ không cần GPU.
+# Test giao diện (#[gpui::test]): cửa sổ giả, không cần compositor hay GPU.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false, features = ["test-support"] }
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", features = ["font-kit"] }
 
 # macOS: font-kit (không có thì GPUI trên macOS không vẽ chữ nào, chỉ báo một dòng log mức warn) và
